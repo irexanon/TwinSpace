@@ -1,0 +1,84 @@
+<resources>
+    <string name="app_name">TwinSpace</string>
+    <string name="app_tagline">Zero-Profile Unlimited Containers</string>
+
+    <!-- Navigation -->
+    <string name="nav_containers">Containers</string>
+    <string name="nav_add">Add App</string>
+    <string name="nav_root">Root</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Root status -->
+    <string name="root_granted">Root Active</string>
+    <string name="root_denied">No Root Access</string>
+    <string name="root_checking">Probing su…</string>
+    <string name="root_request_action">Grant Root</string>
+    <string name="root_required_banner_title">Root Access Required</string>
+    <string name="root_required_banner_body">Grant root via Magisk, KernelSU, or APatch to create unlimited zero-profile data containers on User 0 with zero Work Profile or system bloat.</string>
+
+    <!-- Containers -->
+    <string name="container_new_slot">New Container</string>
+    <string name="container_slot_name_label">Container Name</string>
+    <string name="container_slot_name_placeholder">e.g. Business, Alt 1, Gaming</string>
+    <string name="container_mode_fresh">Fresh Start</string>
+    <string name="container_mode_fresh_desc">Brand-new clean data folder ready for a separate account login</string>
+    <string name="container_mode_clone">Duplicate Active</string>
+    <string name="container_mode_clone_desc">Copy current container data into a new independent slot</string>
+    <string name="container_include_ext">Isolate Android/data media</string>
+    <string name="container_include_ext_desc">Also swap /data/media/0/Android/data for chats, downloads, and game files</string>
+
+    <!-- Privacy & App controls -->
+    <string name="action_launch">Open</string>
+    <string name="action_switch">Switch</string>
+    <string name="action_freeze">Freeze App</string>
+    <string name="action_unfreeze">Unfreeze</string>
+    <string name="action_force_stop">Force Stop</string>
+    <string name="action_clear_cache">Clear Cache</string>
+    <string name="isolation_section_title">Kernel &amp; AppOps Privacy</string>
+    <string name="iso_network_block">Block Internet (iptables)</string>
+    <string name="iso_network_block_desc">Drop all outbound traffic for this app UID at kernel level</string>
+    <string name="iso_mute_notif">Mute Notifications</string>
+    <string name="iso_mute_notif_desc">Block alerts via AppOps without freezing the app</string>
+    <string name="iso_restrict_bg">Restrict Background</string>
+    <string name="iso_restrict_bg_desc">Prevent background wakeups and battery drain</string>
+    <string name="iso_block_clipboard">Block Clipboard Read</string>
+    <string name="iso_block_clipboard_desc">Stop app from reading system clipboard text</string>
+
+    <!-- Add App -->
+    <string name="add_search_hint">Search installed apps…</string>
+    <string name="add_show_system">Show system apps</string>
+
+    <!-- Root Engine -->
+    <string name="engine_tools_title">Vault Maintenance</string>
+    <string name="engine_console_title">Live Root Audit Log</string>
+    <string name="engine_stop_managed">Stop All Managed Apps</string>
+    <string name="engine_stop_managed_desc">Cleanly force-stop active apps to flush SQLite databases</string>
+    <string name="engine_repair_vault">Verify Vault Permissions</string>
+    <string name="engine_repair_vault_desc">Check /data/adb/twinspace vault directory structure</string>
+    <string name="engine_refresh_vault">Recalculate Vault Sizes</string>
+    <string name="engine_refresh_vault_desc">Scan disk usage across all active and parked containers</string>
+    <string name="engine_console_empty">No root commands executed yet.</string>
+    <string name="engine_console_clear">Clear Log</string>
+    <string name="engine_console_copy">Copy Log</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_container_defaults">Container Defaults</string>
+    <string name="settings_auto_launch">Auto-launch after switch</string>
+    <string name="settings_auto_launch_desc">Open the app immediately once the container swap finishes</string>
+    <string name="settings_isolate_ext">Isolate Android/data by default</string>
+    <string name="settings_isolate_ext_desc">Swap external app media/game folders alongside private app data</string>
+    <string name="settings_show_system">Show system apps in Add list</string>
+    <string name="settings_show_system_desc">Include pre-installed system apps when picking apps to containerize</string>
+    <string name="settings_about">About TwinSpace</string>
+    <string name="settings_about_desc">Zero-profile Android container engine powered by root (su). Runs unlimited isolated accounts per app via atomic /data/user/0 swapping — zero Work Profiles, zero Clone Profiles, zero duplicate system apps, and 100% original APK signatures.</string>
+
+    <!-- Common -->
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_create">Create Container</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_delete">Delete</string>
+    <string name="cd_refresh">Refresh vault and status</string>
+    <string name="cd_app_icon">Application icon</string>
+    <string name="cd_clear_search">Clear search query</string>
+</resources>
