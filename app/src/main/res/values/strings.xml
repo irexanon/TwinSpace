@@ -16,14 +16,14 @@
     <string name="root_required_banner_title">Root Access Required</string>
     <string name="root_required_banner_body">Grant root via Magisk, KernelSU, or APatch to create unlimited zero-profile data containers on User 0 with zero Work Profile or system bloat.</string>
 
-    <!-- Containers -->
-    <string name="container_new_slot">New Container</string>
-    <string name="container_slot_name_label">Container Name</string>
-    <string name="container_slot_name_placeholder">e.g. Business, Alt 1, Gaming</string>
-    <string name="container_mode_fresh">Fresh Start</string>
-    <string name="container_mode_fresh_desc">Brand-new clean data folder ready for a separate account login</string>
-    <string name="container_mode_clone">Duplicate Active</string>
-    <string name="container_mode_clone_desc">Copy current container data into a new independent slot</string>
+    <!-- Accounts / Containers -->
+    <string name="container_new_slot">Add Account</string>
+    <string name="container_slot_name_label">Account Name</string>
+    <string name="container_slot_name_placeholder">e.g. Business, Alt, Gaming</string>
+    <string name="container_mode_fresh">Fresh Account</string>
+    <string name="container_mode_fresh_desc">Start clean ready for a separate login</string>
+    <string name="container_mode_clone">Duplicate Current</string>
+    <string name="container_mode_clone_desc">Copy your active account data into a new account</string>
     <string name="container_include_ext">Isolate Android/data media</string>
     <string name="container_include_ext_desc">Also swap /data/media/0/Android/data for chats, downloads, and game files</string>
 

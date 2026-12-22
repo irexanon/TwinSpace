@@ -299,8 +299,8 @@ fun HomeHeader(
                     val summary = when {
                         environment.isChecking -> "Checking root…"
                         !environment.isRootGranted -> "Root access needed"
-                        appCount == 0 -> "${environment.provider.displayName} · Zero-profile vault ready"
-                        else -> "$appCount ${if (appCount == 1) "app" else "apps"} · $containerCount ${if (containerCount == 1) "container" else "containers"}"
+                        appCount == 0 -> "${environment.provider.displayName} · Ready"
+                        else -> "$appCount ${if (appCount == 1) "app" else "apps"} · $containerCount ${if (containerCount == 1) "account" else "accounts"}"
                     }
                     Text(
                         text = summary,
