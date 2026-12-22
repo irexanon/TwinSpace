@@ -1,20 +1,32 @@
 # TwinSpace
 
-**Zero-bloat, root-powered Android Multi-Space Manager & OS-level App Cloner.**
+**Zero-Profile Unlimited Root Containers for Android**
 
-TwinSpace creates real Android OS user profiles (`CLONE`, Android 15+ `PRIVATE`, and `MANAGED` Work Sandboxes) via root (`su`) so cloned apps keep their **original APK signatures**, separate kernel UIDs, and independent `/data/user/<id>` storage — without OEM bloat or launcher drawer clutter.
+TwinSpace lets you run unlimited independent accounts per app directly on **User 0** — with **no Android Work Profiles, no Clone Profiles, no Private Space, and zero duplicate system apps**.
 
-## Key Features
-- **Zero-Bloat Auto-Trim:** Automatically strips duplicate OEM & Google launcher system apps (`pm uninstall --user <id>`) the moment a space is created, while protecting background essentials (Play Services/GMS, WebView, Keyboard, PermissionController).
-- **1-Tap Stealth Vault Lock:** Freezes all cloned apps and stops the space (`pm disable-user` + `am stop-user -f`) so **zero icons appear in your launcher or Work Profile tab** and **0% background battery** is used. Tapping any app inside TwinSpace automatically wakes and launches it.
-- **Multi-Profile Architecture:** Live AOSP `dumpsys user` slot awareness across **Clone Space**, **Private Vault (Android 15+)**, and **Work Sandbox**.
-- **Magisk / KernelSU / APatch Systemless Module Builder:** One-tap generation of `/data/adb/modules/twinspace_unlock` with boot-time `fw.max_users=32` and AOSP `sysconfig` `<do-not-install-in>` rules for Clone Spaces.
-- **Per-App Kernel & Privacy Controls:** UID-level `iptables` internet blocker, `AppOps` notification mute, background restriction, clipboard block, local `/data/user` backup & restore, and live `su` audit log.
-- **Expressive Translucent UI:** Clean 3-tab floating pill dock (**Spaces · Add · Root**), 8 theme presets, animated canvas backdrops, and AMOLED pure black mode.
+## How It Works
+
+Instead of creating extra Android users (`pm create-user`) that duplicate system bloat and hit OS profile limits:
+- Every app stays installed **once on User 0** with its original APK signature and intact Play Integrity / Google Sign-In.
+- Each account lives in its own isolated container slot inside `/data/adb/twinspace/containers/<pkg>/slots/<slotId>/` on the same `/data` filesystem.
+- Switching containers is an atomic `mv` inode rename of `/data/user/0/<pkg>`, `/data/user_de/0/<pkg>`, and optional `/data/media/0/Android/data/<pkg>`, paired with `chown -R` and `restorecon -RF`.
+
+## Features
+
+- **Unlimited Containers per App**: Create **Fresh Start** slots or **Duplicate Active** slots at any time, rename slots, reset a single slot, or delete parked slots.
+- **Optional External Media Isolation**: Per-slot toggle to swap `/data/media/0/Android/data/<pkg>` alongside private app data.
+- **Local `.tar.gz` Slot Backups**: Back up active or parked container slots locally and manage saved archives.
+- **Kernel & AppOps Privacy Controls**: Per-app UID `iptables` internet block, AppOps notification mute, background restriction, clipboard read block, freeze/unfreeze, force stop, and cache cleaner.
+- **Root Vault Diagnostics**: Live superuser telemetry (`Magisk`, `KernelSU`, `APatch`), vault permission verification, storage scan, and live `su` audit log.
+- **Translucent Material 3 Expressive UI**: Animated canvas backgrounds, customizable color presets, AMOLED pure black mode, and a 3-tab floating capsule dock (**Containers · Add App · Root**).
 
 ## Requirements
-- Android 7.0+ (Android 12+ for native Clone Spaces; Android 15+ for native Private Vaults)
-- Root access via **Magisk**, **KernelSU**, or **APatch**
 
-## Download
-Grab the latest APK from the [Releases](https://github.com/irexanon/TwinSpace/releases) page.
+- Rooted Android device (`Magisk`, `KernelSU`, or `APatch`)
+- Android 7.0+ (API 24+)
+
+## Building
+
+```bash
+./gradlew :app:assembleDebug
+```

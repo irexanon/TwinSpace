@@ -218,8 +218,8 @@ fun TwinSpaceEmblem(
  */
 @Composable
 fun HomeHeader(
-    spaceCount: Int,
-    clonedCount: Int,
+    appCount: Int,
+    containerCount: Int,
     environment: RootEnvironment,
     onAppearance: () -> Unit,
     onSettings: () -> Unit,
@@ -299,8 +299,8 @@ fun HomeHeader(
                     val summary = when {
                         environment.isChecking -> "Checking root…"
                         !environment.isRootGranted -> "Root access needed"
-                        spaceCount == 0 -> "${environment.provider.displayName} · Ready for first space"
-                        else -> "$spaceCount ${if (spaceCount == 1) "space" else "spaces"} · $clonedCount ${if (clonedCount == 1) "app" else "apps"}"
+                        appCount == 0 -> "${environment.provider.displayName} · Zero-profile vault ready"
+                        else -> "$appCount ${if (appCount == 1) "app" else "apps"} · $containerCount ${if (containerCount == 1) "container" else "containers"}"
                     }
                     Text(
                         text = summary,
@@ -536,7 +536,7 @@ fun ExpressiveSwitch(
 }
 
 @Composable
-fun RenameSpaceDialog(
+fun RenameSlotDialog(
     currentName: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
@@ -545,19 +545,24 @@ fun RenameSpaceDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
-        title = { Text("Rename space") },
+        title = { Text("Rename container") },
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it.take(30) },
-                label = { Text(stringResource(R.string.space_name_label)) },
+                onValueChange = { text = it.take(28) },
+                label = { Text(stringResource(R.string.container_slot_name_label)) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_slot_input")
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(text.trim().ifEmpty { currentName }) }) {
+            Button(
+                onClick = { onConfirm(text.trim().ifEmpty { currentName }) },
+                modifier = Modifier.testTag("rename_slot_confirm")
+            ) {
                 Text(stringResource(R.string.btn_save))
             }
         },

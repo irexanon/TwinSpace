@@ -3,10 +3,8 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -22,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -66,18 +65,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ui.components.AppInspectorSheet
-import com.example.ui.components.CreateSpaceSheet
+import com.example.ui.components.AppPrivacySheet
+import com.example.ui.components.CreateContainerSheet
 import com.example.ui.components.PillTabBar
 import com.example.ui.components.PillTabItem
+import com.example.ui.components.SlotActionsSheet
+import com.example.ui.screens.AddAppScreen
 import com.example.ui.screens.AppearanceScreen
-import com.example.ui.screens.ClonerScreen
+import com.example.ui.screens.ContainersScreen
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.SpacesScreen
 import com.example.ui.theme.AnimatedBackdrop
 import com.example.ui.theme.RootSpaceTheme
-import com.example.viewmodel.RootSpaceViewModel
+import com.example.viewmodel.TwinSpaceViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -98,36 +98,24 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
+fun TwinSpaceApp(viewModel: TwinSpaceViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val commandLog by viewModel.commandLog.collectAsStateWithLifecycle()
 
     var currentScreen by rememberSaveable { mutableStateOf(AppScreen.HOME) }
-    var showCreateSpaceSheet by remember { mutableStateOf(false) }
-    var apkTargetSpaceId by remember { mutableStateOf<Int?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
 
-    // Clean 3-tab floating pill dock: Spaces · Add · Root
+    // Clean 3-tab floating pill dock: Containers · Add App · Root
     val tabs = remember {
         listOf(
-            PillTabItem("Spaces", Icons.Rounded.Layers, "nav_spaces"),
-            PillTabItem("Add", Icons.Rounded.AddCircle, "nav_cloner"),
-            PillTabItem("Root", Icons.Rounded.Terminal, "nav_engine")
+            PillTabItem("Containers", Icons.Rounded.Layers, "nav_containers"),
+            PillTabItem("Add App", Icons.Rounded.AddCircle, "nav_add_app"),
+            PillTabItem("Root", Icons.Rounded.Terminal, "nav_root")
         )
-    }
-
-    val apkPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val targetId = apkTargetSpaceId
-        apkTargetSpaceId = null
-        if (uri != null && targetId != null) {
-            viewModel.installExternalApk(uri, targetId)
-        }
     }
 
     LaunchedEffect(Unit) {
@@ -142,7 +130,10 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
 
     BackHandler(enabled = currentScreen == AppScreen.HOME && pagerState.currentPage != 0) {
         coroutineScope.launch {
-            pagerState.animateScrollToPage(0, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+            pagerState.animateScrollToPage(
+                0,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+            )
         }
     }
 
@@ -150,6 +141,7 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 700.dp
+                val bottomInset = PaddingValues(bottom = if (useNavRail) 16.dp else 0.dp)
 
                 AnimatedBackdrop()
 
@@ -186,7 +178,8 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .graphicsLayer {
-                                                    val offset = pagerState.getOffsetDistanceInPages(page).absoluteValue.coerceIn(0f, 1f)
+                                                    val offset = pagerState.getOffsetDistanceInPages(page)
+                                                        .absoluteValue.coerceIn(0f, 1f)
                                                     alpha = lerp(1f, 0.35f, offset)
                                                     val scale = lerp(1f, 0.94f, offset)
                                                     scaleX = scale
@@ -194,70 +187,69 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                                                 }
                                         ) {
                                             when (page) {
-                                                0 -> SpacesScreen(
+                                                0 -> ContainersScreen(
                                                     uiState = uiState,
+                                                    bottomBarInset = bottomInset,
                                                     getAppIcon = viewModel::getAppIcon,
                                                     onOpenAppearance = { currentScreen = AppScreen.APPEARANCE },
                                                     onOpenSettings = { currentScreen = AppScreen.SETTINGS },
-                                                    onRefresh = viewModel::refreshAll,
-                                                    onSelectSpace = viewModel::selectSpace,
-                                                    onOpenCreateSpace = { showCreateSpaceSheet = true },
-                                                    onRenameSpace = viewModel::setSpaceNickname,
-                                                    onToggleVaultLock = viewModel::toggleVaultLock,
-                                                    onTrimSpaceBloat = viewModel::trimSpaceBloat,
-                                                    onRestorePlayStore = viewModel::restorePlayStoreInSpace,
-                                                    onDeleteSpace = viewModel::deleteSpace,
-                                                    onFreezeMarked = viewModel::freezeMarkedInSpace,
-                                                    onCleanRam = viewModel::cleanRamInSpace,
-                                                    onPickApkForSpace = { spaceId ->
-                                                        apkTargetSpaceId = spaceId
-                                                        apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
-                                                    },
-                                                    onOpenClonerForSpace = { spaceId ->
-                                                        viewModel.selectClonerTargetSpace(spaceId)
+                                                    onRequestRoot = viewModel::refreshAll,
+                                                    onNavigateToAddApp = {
                                                         coroutineScope.launch {
-                                                            pagerState.animateScrollToPage(1, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                                                            pagerState.animateScrollToPage(
+                                                                1,
+                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                            )
                                                         }
                                                     },
-                                                    onLaunchApp = viewModel::launchApp,
-                                                    onInspectApp = viewModel::inspectApp
+                                                    onAddSlot = viewModel::openCreateSlotSheet,
+                                                    onOpenApp = viewModel::launchApp,
+                                                    onSwitchSlot = { app, slot ->
+                                                        viewModel.switchToSlot(app, slot)
+                                                    },
+                                                    onInspectSlot = viewModel::inspectSlot,
+                                                    onInspectAppPrivacy = viewModel::inspectAppPrivacy
                                                 )
 
-                                                1 -> ClonerScreen(
+                                                1 -> AddAppScreen(
                                                     uiState = uiState,
                                                     showSystemApps = preferences.showSystemApps,
+                                                    bottomBarInset = bottomInset,
                                                     getAppIcon = viewModel::getAppIcon,
-                                                    onQueryChange = viewModel::updateClonerQuery,
-                                                    onSelectTargetSpace = viewModel::selectClonerTargetSpace,
-                                                    onCreateSpaceClick = { showCreateSpaceSheet = true },
+                                                    onQueryChange = viewModel::updateAddQuery,
                                                     onToggleShowSystem = viewModel::setShowSystemApps,
-                                                    onToggleBatchPackage = viewModel::toggleBatchPackage,
-                                                    onClearSelection = viewModel::clearBatchSelection,
-                                                    onBatchClone = { pkgs, targetId ->
-                                                        viewModel.cloneSingleOrBatch(pkgs, targetId)
+                                                    onEnrollApp = { hostApp ->
+                                                        viewModel.enrollHostApp(hostApp, openNewSlotSheet = true)
                                                         coroutineScope.launch {
-                                                            pagerState.animateScrollToPage(0, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                                                            pagerState.animateScrollToPage(
+                                                                0,
+                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                            )
                                                         }
                                                     },
-                                                    onPickApk = { spaceId ->
-                                                        apkTargetSpaceId = spaceId
-                                                        apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                                                    onAddSlotForManaged = { managed ->
+                                                        viewModel.openCreateSlotSheet(managed)
+                                                        coroutineScope.launch {
+                                                            pagerState.animateScrollToPage(
+                                                                0,
+                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                            )
+                                                        }
                                                     }
                                                 )
 
                                                 else -> EngineScreen(
                                                     uiState = uiState,
                                                     commandLog = commandLog,
-                                                    onRecheckRoot = viewModel::refreshAll,
-                                                    onInstallModule = viewModel::installUnlockModule,
-                                                    onRemoveModule = viewModel::removeUnlockModule,
-                                                    onTrimAllBloat = viewModel::trimAllSpacesBloat,
-                                                    onVaultLockAll = viewModel::vaultLockAllSpaces,
-                                                    onCleanRamAll = viewModel::cleanRamAllSpaces,
-                                                    onBoostMaxUsers = viewModel::boostMaxUsers,
+                                                    bottomBarInset = bottomInset,
+                                                    onRefresh = viewModel::refreshAll,
+                                                    onStopAllManaged = viewModel::stopAllManagedApps,
+                                                    onVerifyVault = viewModel::verifyVault,
                                                     onClearLog = viewModel::clearCommandLog,
-                                                    onNotify = { text ->
-                                                        coroutineScope.launch { snackbarHostState.showSnackbar(text) }
+                                                    onCopiedLog = {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar("Audit log copied")
+                                                        }
                                                     }
                                                 )
                                             }
@@ -295,8 +287,8 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                                     pagerContent(Modifier.weight(1f).fillMaxHeight())
                                 }
                             } else {
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    pagerContent(Modifier.weight(1f))
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    pagerContent(Modifier.fillMaxSize())
                                     PillTabBar(
                                         tabs = tabs,
                                         selected = pagerState.targetPage,
@@ -307,7 +299,8 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                                 )
                                             }
-                                        }
+                                        },
+                                        modifier = Modifier.align(Alignment.BottomCenter)
                                     )
                                 }
                             }
@@ -327,13 +320,11 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
 
                         AppScreen.SETTINGS -> SettingsScreen(
                             preferences = preferences,
-                            spaces = uiState.spaces,
                             onBack = { currentScreen = AppScreen.HOME },
                             onOpenAppearance = { currentScreen = AppScreen.APPEARANCE },
-                            onAutoTrimChange = viewModel::setAutoTrimBloat,
-                            onHideEssentialIconsChange = viewModel::setHideEssentialIcons,
-                            onShowSystemChange = viewModel::setShowSystemApps,
-                            onRenameSpace = viewModel::setSpaceNickname
+                            onAutoLaunchChange = viewModel::setAutoLaunchOnSwitch,
+                            onIsolateExternalChange = viewModel::setIsolateExternalByDefault,
+                            onShowSystemAppsChange = viewModel::setShowSystemApps
                         )
                     }
                 }
@@ -343,7 +334,7 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = if (currentScreen == AppScreen.HOME && !useNavRail) 76.dp else 16.dp)
+                        .padding(bottom = if (currentScreen == AppScreen.HOME && !useNavRail) 78.dp else 16.dp)
                 )
 
                 AnimatedVisibility(
@@ -378,49 +369,60 @@ fun TwinSpaceApp(viewModel: RootSpaceViewModel = viewModel()) {
                 }
             }
 
-            if (showCreateSpaceSheet) {
-                CreateSpaceSheet(
-                    quotas = uiState.profileQuotas,
-                    defaultAutoTrim = preferences.autoTrimBloat,
-                    defaultHideEssentialIcons = preferences.hideEssentialIcons,
-                    suggestedName = "Space ${uiState.spaces.size + 1}",
-                    onDismiss = { showCreateSpaceSheet = false },
-                    onConfirm = { name, mode, autoTrim, hideIcons ->
-                        showCreateSpaceSheet = false
-                        viewModel.createSpace(name, mode, autoTrim, hideIcons)
+            // Create Container Sheet
+            uiState.creatingSlotForApp?.let { targetApp ->
+                CreateContainerSheet(
+                    app = targetApp,
+                    icon = viewModel.getAppIcon(targetApp.packageName),
+                    defaultIsolateExternal = preferences.isolateExternalByDefault,
+                    onDismiss = viewModel::dismissCreateSlotSheet,
+                    onCreate = { slotName, cloneActive, includeExternal, switchNow ->
+                        viewModel.createSlot(
+                            app = targetApp,
+                            slotName = slotName,
+                            cloneActiveData = cloneActive,
+                            includeExternal = includeExternal,
+                            switchImmediately = switchNow
+                        )
                     }
                 )
             }
 
+            // Slot Actions Sheet
+            uiState.inspectedSlotPair?.let { (app, slot) ->
+                SlotActionsSheet(
+                    app = app,
+                    slot = slot,
+                    icon = viewModel.getAppIcon(app.packageName),
+                    backups = uiState.backups,
+                    onDismiss = viewModel::dismissSlotInspector,
+                    onOpen = { viewModel.launchApp(app) },
+                    onSwitch = { viewModel.switchToSlot(app, slot) },
+                    onRename = { newName -> viewModel.renameSlot(app, slot, newName) },
+                    onBackup = { viewModel.backupSlot(app, slot) },
+                    onDeleteBackup = viewModel::deleteBackup,
+                    onReset = { viewModel.resetSlot(app, slot) },
+                    onDelete = { viewModel.deleteSlot(app, slot) }
+                )
+            }
+
+            // App Privacy & Controls Sheet
             uiState.inspectedApp?.let { inspected ->
-                val spaceLabel = uiState.spaces.firstOrNull { it.userId == inspected.userId }?.displayName
-                    ?: "Space #${inspected.userId}"
-                val appBackups = remember(uiState.snapshots, inspected.packageName) {
-                    uiState.snapshots.filter { it.packageName == inspected.packageName }
-                }
-                AppInspectorSheet(
+                AppPrivacySheet(
                     app = inspected,
-                    spaceName = spaceLabel,
                     icon = viewModel.getAppIcon(inspected.packageName),
                     isolation = uiState.inspectedIsolation,
-                    appSnapshots = appBackups,
                     isLoadingIsolation = uiState.isLoadingIsolation,
-                    isRootGranted = uiState.environment.isRootGranted,
-                    onDismiss = viewModel::dismissInspector,
+                    onDismiss = viewModel::dismissAppPrivacy,
                     onLaunch = { viewModel.launchApp(inspected) },
-                    onToggleFreeze = { viewModel.toggleFreeze(inspected) },
+                    onToggleFreeze = { viewModel.toggleFreezeApp(inspected) },
                     onForceStop = { viewModel.forceStopApp(inspected) },
                     onClearCache = { viewModel.clearAppCache(inspected) },
-                    onClearData = { viewModel.clearAppData(inspected) },
-                    onBackupData = { viewModel.createSnapshot(inspected) },
-                    onRestoreSnapshot = { snap -> viewModel.restoreSnapshot(snap, inspected.userId) },
-                    onDeleteSnapshot = viewModel::deleteSnapshot,
-                    onUninstall = { viewModel.uninstallFromSpace(inspected) },
-                    onToggleNetwork = { viewModel.setNetworkBlocked(inspected, it) },
-                    onToggleNotifMute = { viewModel.setNotificationMuted(inspected, it) },
-                    onToggleBgRestrict = { viewModel.setBackgroundRestricted(inspected, it) },
-                    onToggleClipboard = { viewModel.setClipboardBlocked(inspected, it) },
-                    onToggleAutoFreezeMark = { viewModel.toggleAutoFreezeMark(inspected, it) }
+                    onSetNetworkBlocked = { viewModel.setNetworkBlocked(inspected, it) },
+                    onSetNotificationMuted = { viewModel.setNotificationMuted(inspected, it) },
+                    onSetBackgroundRestricted = { viewModel.setBackgroundRestricted(inspected, it) },
+                    onSetClipboardBlocked = { viewModel.setClipboardBlocked(inspected, it) },
+                    onUnenroll = { viewModel.unenrollApp(inspected) }
                 )
             }
         }

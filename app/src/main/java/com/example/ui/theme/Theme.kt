@@ -24,6 +24,8 @@ import com.example.data.SpacePreferences
 
 @Immutable
 data class SemanticColors(
+    val success: Color,
+    val successContainer: Color,
     val warning: Color,
     val warningContainer: Color,
     val info: Color,
@@ -44,6 +46,8 @@ data class RootSpaceExtras(
 
 val LocalSemanticColors = staticCompositionLocalOf {
     SemanticColors(
+        success = Color(0xFF34D399),
+        successContainer = Color(0xFF0A3327),
         warning = Color(0xFFFBBF24),
         warningContainer = Color(0xFF3B2809),
         info = Color(0xFF38BDF8),
@@ -160,6 +164,8 @@ fun RootSpaceTheme(
 
     val semantic = if (useDark) {
         SemanticColors(
+            success = Color(0xFF34D399),
+            successContainer = Color(0xFF0A3327),
             warning = Color(0xFFFBBF24),
             warningContainer = Color(0xFF3A280A),
             info = Color(0xFF60A5FA),
@@ -168,6 +174,8 @@ fun RootSpaceTheme(
         )
     } else {
         SemanticColors(
+            success = Color(0xFF047857),
+            successContainer = Color(0xFFD1FAE5),
             warning = Color(0xFFB45309),
             warningContainer = Color(0xFFFEF3C7),
             info = Color(0xFF0369A1),
