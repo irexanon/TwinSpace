@@ -1,0 +1,104 @@
+<resources>
+    <string name="app_name">TwinSpace</string>
+    <string name="app_tagline">Zero-Bloat Root Multi-Space</string>
+
+    <!-- Navigation -->
+    <string name="nav_spaces">Spaces</string>
+    <string name="nav_cloner">Add</string>
+    <string name="nav_engine">Root</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Root status -->
+    <string name="root_granted">Root Active</string>
+    <string name="root_denied">No Root Access</string>
+    <string name="root_checking">Probing su…</string>
+    <string name="root_request_action">Grant Root</string>
+    <string name="root_recheck_action">Re-check</string>
+    <string name="root_required_banner_title">Root Access Required</string>
+    <string name="root_required_banner_body">Grant root via Magisk, KernelSU, or APatch to create clean OS spaces, strip system bloat, and clone apps with original signatures.</string>
+
+    <!-- Spaces -->
+    <string name="space_new">New Space</string>
+    <string name="space_create_title">Create Clean Space</string>
+    <string name="space_name_label">Space Name</string>
+    <string name="space_name_placeholder">e.g. Alt Social, Work, Gaming</string>
+    <string name="space_type_clone">Clone Space</string>
+    <string name="space_type_clone_desc">Native dual-app profile with shared gallery and side-by-side launch.</string>
+    <string name="space_type_private">Private Vault (Android 15+)</string>
+    <string name="space_type_private_desc">100% separate from Work Profile with native OS lock.</string>
+    <string name="space_type_work">Work Sandbox</string>
+    <string name="space_type_work_desc">Independent Work profile with isolated storage and accounts.</string>
+    <string name="space_running">Active</string>
+    <string name="space_stopped">Paused</string>
+    <string name="space_locked">Vault Locked</string>
+    <string name="space_delete">Delete Space</string>
+    <string name="space_delete_confirm_title">Delete %1$s?</string>
+    <string name="space_delete_confirm_body">Permanently removes Android profile #%1$d and all cloned app data inside it. Your main phone apps are never touched.</string>
+    <string name="space_empty_title">No Cloned Apps Yet</string>
+    <string name="space_empty_body">Tap Add Apps to clone installed apps with original signatures, or install an external APK directly into this space.</string>
+    <string name="space_clean_ram">Stop Running Apps</string>
+    <string name="space_freeze_marked">Freeze Marked</string>
+
+    <!-- App status & actions -->
+    <string name="action_launch">Open</string>
+    <string name="action_freeze">Freeze &amp; Hide</string>
+    <string name="action_unfreeze">Unfreeze</string>
+    <string name="action_force_stop">Force Stop</string>
+    <string name="action_clear_cache">Clear Cache</string>
+    <string name="action_clear_data">Reset Data</string>
+    <string name="action_uninstall_space">Remove from Space</string>
+    <string name="isolation_section_title">Privacy &amp; Kernel Controls</string>
+    <string name="iso_network_block">Block Internet (iptables)</string>
+    <string name="iso_network_block_desc">Drop all outbound traffic for this clone UID</string>
+    <string name="iso_mute_notif">Mute Notifications</string>
+    <string name="iso_mute_notif_desc">Block alerts via AppOps while app stays active</string>
+    <string name="iso_restrict_bg">Restrict Background</string>
+    <string name="iso_restrict_bg_desc">Stop background wakeups and battery drain</string>
+    <string name="iso_block_clipboard">Block Clipboard Read</string>
+    <string name="iso_block_clipboard_desc">Prevent clone from reading main clipboard</string>
+    <string name="iso_auto_freeze">Include in Quick Freeze</string>
+    <string name="iso_auto_freeze_desc">Freeze automatically during space sweeps</string>
+
+    <!-- Batch Cloner -->
+    <string name="cloner_search_hint">Search installed apps…</string>
+    <string name="cloner_show_system">Show system apps</string>
+    <string name="cloner_batch_clone">Clone %1$d Selected</string>
+    <string name="cloner_clear_selection">Clear</string>
+
+    <!-- Engine & Console -->
+    <string name="engine_tools_title">Global Root Actions</string>
+    <string name="engine_console_title">Live Root Audit Log</string>
+    <string name="engine_trim_all">Trim System Bloat (All Spaces)</string>
+    <string name="engine_trim_all_desc">Remove duplicate system app icons across every space</string>
+    <string name="engine_vault_lock_all">Vault Lock All Spaces</string>
+    <string name="engine_vault_lock_all_desc">Freeze all clones and hide every space from launcher</string>
+    <string name="engine_boost_users">Boost Max Users (32)</string>
+    <string name="engine_boost_users_desc">Set fw.max_users to allow more simultaneous profiles</string>
+    <string name="engine_ram_clean_all">Stop All Background Clones</string>
+    <string name="engine_ram_clean_all_desc">Force-stop running clones across all spaces</string>
+    <string name="engine_console_empty">No root commands executed yet.</string>
+    <string name="engine_console_clear">Clear Log</string>
+    <string name="engine_console_copy">Copy Log</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_engine_defaults">Space Defaults</string>
+    <string name="settings_auto_trim">Auto-remove system bloat</string>
+    <string name="settings_auto_trim_desc">Strip duplicate Gallery, Camera, Chrome &amp; OEM apps right after creating a space</string>
+    <string name="settings_hide_essential_icons">Hide Play Store &amp; Settings icons</string>
+    <string name="settings_hide_essential_icons_desc">Keep Play Services active in background with zero duplicate drawer icons</string>
+    <string name="settings_show_system">Show System Apps in Lists</string>
+    <string name="settings_show_system_desc">Include pre-installed system packages in Add and Spaces</string>
+    <string name="settings_rename_spaces">Space Nicknames</string>
+    <string name="settings_about">About TwinSpace</string>
+    <string name="settings_about_desc">Zero-bloat Android multi-space engine powered by root (su). Preserves original APK signatures, strips OEM system bloat automatically, and isolates apps with Vault Lock, AppOps, and UID iptables.</string>
+
+    <!-- Common -->
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_create">Create Space</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_delete">Delete</string>
+    <string name="cd_refresh">Refresh spaces and status</string>
+    <string name="cd_app_icon">Application icon</string>
+    <string name="cd_clear_search">Clear search query</string>
+</resources>
