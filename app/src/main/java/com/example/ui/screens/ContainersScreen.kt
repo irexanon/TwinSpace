@@ -21,19 +21,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,10 +50,8 @@ import com.example.root.ManagedApp
 import com.example.ui.components.AppIconBadge
 import com.example.ui.components.HomeHeader
 import com.example.ui.components.IconBubble
-import com.example.ui.components.OneLine
 import com.example.ui.components.SegmentedItemCard
 import com.example.ui.components.StatusTag
-import com.example.ui.components.TightButtonPadding
 import com.example.ui.components.TwinnCard
 import com.example.ui.theme.LocalSemanticColors
 import com.example.viewmodel.TwinSpaceUiState
@@ -149,15 +148,15 @@ private fun ManagedAppCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // App header row
+            // Clean minimal app header (no "2 containers" or "+ Slot" clutter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                AppIconBadge(drawable = icon, label = app.label, size = 46.dp)
+                AppIconBadge(drawable = icon, label = app.label, size = 44.dp)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -168,67 +167,62 @@ private fun ManagedAppCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "${app.slots.size} ${if (app.slots.size == 1) "container" else "containers"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                        if (app.isFrozen) {
-                            StatusTag(
-                                text = "Frozen",
-                                containerColor = semantic.warningContainer,
-                                contentColor = semantic.warning
-                            )
-                        }
-                        if (app.isNetBlocked) {
-                            StatusTag(
-                                text = "Offline",
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            )
+                    if (app.isFrozen || app.isNetBlocked) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (app.isFrozen) {
+                                StatusTag(
+                                    text = "Frozen",
+                                    containerColor = semantic.warningContainer,
+                                    contentColor = semantic.warning
+                                )
+                            }
+                            if (app.isNetBlocked) {
+                                StatusTag(
+                                    text = "Offline",
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                         }
                     }
                 }
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = onAddSlot,
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("add_slot_button_${app.packageName}")
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    modifier = Modifier.testTag("add_slot_button_${app.packageName}")
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    OneLine("Slot")
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add account"
+                    )
                 }
                 IconButton(
                     onClick = onInspectPrivacy,
                     modifier = Modifier.testTag("privacy_button_${app.packageName}")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = "App privacy & controls",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // M3 Expressive grouped container slots (zero dividers, 2.dp gaps)
+            // Clean 1-tap account rows: tapping any row launches that account immediately
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 app.slots.forEachIndexed { idx, slot ->
-                    ContainerSlotRow(
+                    AccountLaunchRow(
                         index = idx,
                         count = app.slots.size,
                         slot = slot,
                         isFrozen = app.isFrozen,
-                        onRowClick = { onInspectSlot(slot) },
-                        onOpen = onOpenApp,
-                        onSwitch = { onSwitchSlot(slot) }
+                        onLaunchAccount = {
+                            if (slot.isActive) onOpenApp() else onSwitchSlot(slot)
+                        },
+                        onMore = { onInspectSlot(slot) }
                     )
                 }
             }
@@ -237,18 +231,17 @@ private fun ManagedAppCard(
 }
 
 @Composable
-private fun ContainerSlotRow(
+private fun AccountLaunchRow(
     index: Int,
     count: Int,
     slot: ContainerSlot,
     isFrozen: Boolean,
-    onRowClick: () -> Unit,
-    onOpen: () -> Unit,
-    onSwitch: () -> Unit
+    onLaunchAccount: () -> Unit,
+    onMore: () -> Unit
 ) {
     val semantic = LocalSemanticColors.current
     val containerColor = if (slot.isActive) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -261,24 +254,23 @@ private fun ContainerSlotRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onRowClick)
-                .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+                .clickable(enabled = !isFrozen, onClick = onLaunchAccount)
+                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
                 .testTag("slot_row_${slot.id}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Live / parked status dot
             if (slot.isActive) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(9.dp)
                         .clip(CircleShape)
                         .background(semantic.liveGlow)
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(9.dp)
                         .clip(CircleShape)
                         .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
                 )
@@ -307,12 +299,11 @@ private fun ContainerSlotRow(
                         )
                     }
                 }
+                val metaText = slot.sizeDisplay.ifBlank {
+                    if (slot.isActive) "Tap to open" else "New account · Tap to open"
+                }
                 Text(
-                    text = buildString {
-                        append(if (slot.isActive) "Mounted on User 0" else "Parked in vault")
-                        if (slot.sizeDisplay.isNotBlank()) append(" · ${slot.sizeDisplay}")
-                        if (slot.includeExternal) append(" · +Media")
-                    },
+                    text = metaText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -320,33 +311,35 @@ private fun ContainerSlotRow(
                 )
             }
 
-            if (slot.isActive) {
-                FilledTonalButton(
-                    onClick = onOpen,
-                    enabled = !isFrozen,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = TightButtonPadding,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("slot_open_button_${slot.id}")
-                ) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    OneLine(stringResource(R.string.action_launch))
-                }
-            } else {
-                Button(
-                    onClick = onSwitch,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = TightButtonPadding,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("slot_switch_button_${slot.id}")
-                ) {
-                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    OneLine(stringResource(R.string.action_switch))
-                }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (slot.isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = if (slot.isActive) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onMore,
+                modifier = Modifier.testTag("slot_more_button_${slot.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Account options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -372,12 +365,12 @@ private fun EmptyContainersCard(
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
             Text(
-                text = "Zero profiles. Unlimited accounts.",
+                text = "Unlimited accounts. Zero profiles.",
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Pick any installed app to create unlimited isolated account containers directly on User 0 — no Work Profile, no Clone Profile, and zero duplicate system apps.",
+                text = "Add any app to create and switch between unlimited accounts in one tap — without Work Profiles or system bloat.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

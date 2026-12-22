@@ -99,16 +99,27 @@ class ContainerEngine(
             val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() } ?: pkg
             val uid = appInfo?.uid ?: -1
 
-            // Read real disk size for each slot (live path for active, vault path for parked)
+            // Read real disk size for each slot in one batched su call
+            val sizeCmd = buildString {
+                for (slot in meta.slots) {
+                    val isActive = slot.id == meta.activeSlotId
+                    val sizePath = if (isActive) "/data/user/0/$pkg" else "$root/$pkg/slots/${slot.id}/ce"
+                    append("if [ -d '$sizePath' ]; then s=\$(du -sh '$sizePath' 2>/dev/null | cut -f1); else s=''; fi; echo '${slot.id}|'\"\$s\"; ")
+                }
+            }
+            val sizeMap = if (sizeCmd.isNotBlank()) {
+                shell.exec(sizeCmd, timeoutSeconds = 8L, recordLog = false).stdout
+                    .lineSequence()
+                    .mapNotNull { line ->
+                        val sep = line.indexOf('|')
+                        if (sep > 0) line.substring(0, sep) to line.substring(sep + 1).trim() else null
+                    }
+                    .toMap()
+            } else emptyMap()
+
             val slotsWithSize = meta.slots.map { slot ->
                 val isActive = slot.id == meta.activeSlotId
-                val sizePath = if (isActive) "/data/user/0/$pkg" else "$root/$pkg/slots/${slot.id}/ce"
-                val sizeStr = shell.exec(
-                    "if [ -d '$sizePath' ]; then du -sh '$sizePath' 2>/dev/null | cut -f1; else echo 'Fresh'; fi",
-                    timeoutSeconds = 5L,
-                    recordLog = false
-                ).stdout.trim().ifBlank { "Fresh" }
-                slot.copy(isActive = isActive, sizeDisplay = sizeStr)
+                slot.copy(isActive = isActive, sizeDisplay = sizeMap[slot.id].orEmpty())
             }
 
             apps += ManagedApp(
@@ -267,16 +278,34 @@ class ContainerEngine(
 
         val curSlot = meta.slots.firstOrNull { it.id == curId }
         val swapExt = (curSlot?.includeExternal == true) || targetSlot.includeExternal
+        val knownUid = runCatching { pm.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
 
         val swapScript = buildString {
             appendLine("set -e")
             appendLine("am force-stop $pkg")
-            appendLine("OWNER=\$(stat -c '%u:%g' '/data/user/0/$pkg' 2>/dev/null || true)")
+            if (knownUid > 10000) {
+                appendLine("OWNER='${knownUid}:${knownUid}'")
+            } else {
+                appendLine("OWNER=''")
+            }
+            appendLine("if [ -z \"\$OWNER\" ] && [ -d '/data/user/0/$pkg' ]; then")
+            appendLine("  OWNER=\$(ls -nd '/data/user/0/$pkg' 2>/dev/null | awk '{print \$3\":\"\$4}')")
+            appendLine("fi")
+            appendLine("if [ -z \"\$OWNER\" ] && [ -d '/data/data/$pkg' ]; then")
+            appendLine("  OWNER=\$(ls -nd '/data/data/$pkg' 2>/dev/null | awk '{print \$3\":\"\$4}')")
+            appendLine("fi")
             appendLine("if [ -z \"\$OWNER\" ]; then")
-            appendLine("  UID_NUM=\$(dumpsys package $pkg 2>/dev/null | grep -m1 'userId=' | sed 's/.*userId=\\([0-9]*\\).*/\\1/')")
+            appendLine("  UID_NUM=\$(pm list packages -U $pkg 2>/dev/null | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p' | head -n1)")
+            appendLine("  if [ -z \"\$UID_NUM\" ]; then")
+            appendLine("    UID_NUM=\$(dumpsys package $pkg 2>/dev/null | grep -m1 -E 'appId=|userId=' | sed -E 's/.*(appId|userId)=([0-9]+).*/\\2/')")
+            appendLine("  fi")
             appendLine("  if [ -n \"\$UID_NUM\" ]; then OWNER=\"\${UID_NUM}:\${UID_NUM}\"; fi")
             appendLine("fi")
             appendLine("if [ -z \"\$OWNER\" ]; then echo 'Unable to determine UID owner for $pkg'; exit 1; fi")
+
+            // Capture original SELinux context (preserving MCS category :cX,cY) before moving
+            appendLine("ORIG_CE_CTX=\$(ls -Zd '/data/user/0/$pkg' 2>/dev/null | awk '{print \$1}' | grep '^u:' || true)")
+            appendLine("ORIG_DE_CTX=\$(ls -Zd '/data/user_de/0/$pkg' 2>/dev/null | awk '{print \$1}' | grep '^u:' || true)")
 
             // 1. Park currently live CE & DE directories atomically
             appendLine("mkdir -p '$root/$pkg/slots/$curId' '$root/$pkg/slots/$tgtId'")
@@ -300,21 +329,23 @@ class ContainerEngine(
             // 2. Activate target slot CE & DE directories atomically (or initialize fresh)
             appendLine("if [ -d '$root/$pkg/slots/$tgtId/ce' ]; then")
             appendLine("  mv '$root/$pkg/slots/$tgtId/ce' '/data/user/0/$pkg'")
+            appendLine("  chown -R \"\$OWNER\" '/data/user/0/$pkg'")
             appendLine("else")
             appendLine("  mkdir -p '/data/user/0/$pkg'")
             appendLine("  chmod 700 '/data/user/0/$pkg'")
+            appendLine("  chown -R \"\$OWNER\" '/data/user/0/$pkg'")
+            appendLine("  if [ -n \"\$ORIG_CE_CTX\" ]; then chcon -R \"\$ORIG_CE_CTX\" '/data/user/0/$pkg' 2>/dev/null || restorecon -RF '/data/user/0/$pkg' 2>/dev/null || true; else restorecon -RF '/data/user/0/$pkg' 2>/dev/null || true; fi")
             appendLine("fi")
-            appendLine("chown -R \"\$OWNER\" '/data/user/0/$pkg'")
-            appendLine("restorecon -RF '/data/user/0/$pkg' 2>/dev/null || true")
 
             appendLine("if [ -d '$root/$pkg/slots/$tgtId/de' ]; then")
             appendLine("  mv '$root/$pkg/slots/$tgtId/de' '/data/user_de/0/$pkg'")
+            appendLine("  chown -R \"\$OWNER\" '/data/user_de/0/$pkg'")
             appendLine("else")
             appendLine("  mkdir -p '/data/user_de/0/$pkg'")
             appendLine("  chmod 700 '/data/user_de/0/$pkg'")
+            appendLine("  chown -R \"\$OWNER\" '/data/user_de/0/$pkg'")
+            appendLine("  if [ -n \"\$ORIG_DE_CTX\" ]; then chcon -R \"\$ORIG_DE_CTX\" '/data/user_de/0/$pkg' 2>/dev/null || restorecon -RF '/data/user_de/0/$pkg' 2>/dev/null || true; else restorecon -RF '/data/user_de/0/$pkg' 2>/dev/null || true; fi")
             appendLine("fi")
-            appendLine("chown -R \"\$OWNER\" '/data/user_de/0/$pkg'")
-            appendLine("restorecon -RF '/data/user_de/0/$pkg' 2>/dev/null || true")
 
             if (swapExt) {
                 appendLine("if [ -d '$root/$pkg/slots/$tgtId/ext' ]; then")

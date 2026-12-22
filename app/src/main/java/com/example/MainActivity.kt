@@ -109,10 +109,10 @@ fun TwinSpaceApp(viewModel: TwinSpaceViewModel = viewModel()) {
     val coroutineScope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
 
-    // Clean 3-tab floating pill dock: Containers · Add App · Root
+    // Clean 3-tab floating pill dock: Apps · Add App · Root
     val tabs = remember {
         listOf(
-            PillTabItem("Containers", Icons.Rounded.Layers, "nav_containers"),
+            PillTabItem("Apps", Icons.Rounded.Layers, "nav_containers"),
             PillTabItem("Add App", Icons.Rounded.AddCircle, "nav_add_app"),
             PillTabItem("Root", Icons.Rounded.Terminal, "nav_root")
         )
@@ -205,7 +205,7 @@ fun TwinSpaceApp(viewModel: TwinSpaceViewModel = viewModel()) {
                                                     onAddSlot = viewModel::openCreateSlotSheet,
                                                     onOpenApp = viewModel::launchApp,
                                                     onSwitchSlot = { app, slot ->
-                                                        viewModel.switchToSlot(app, slot)
+                                                        viewModel.switchToSlot(app, slot, launchOverride = true)
                                                     },
                                                     onInspectSlot = viewModel::inspectSlot,
                                                     onInspectAppPrivacy = viewModel::inspectAppPrivacy
