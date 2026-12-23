@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.BackdropStyle
@@ -54,6 +55,7 @@ import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ToggleRow
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.TwinThemePresets
@@ -169,42 +171,32 @@ fun SettingsScreen(
             Column {
                 SectionHeader(stringResource(R.string.settings_security))
                 GroupedCard {
-                    GroupedRow(
+                    ToggleRow(
                         title = stringResource(R.string.settings_biometric_lock),
                         subtitle = stringResource(R.string.settings_biometric_lock_desc),
-                        trailing = {
-                            Switch(
-                                checked = preferences.biometricLockEnabled,
-                                onCheckedChange = onToggleBiometric,
-                                modifier = Modifier.testTag("toggle_biometric_lock")
-                            )
-                        }
+                        checked = preferences.biometricLockEnabled,
+                        onCheckedChange = onToggleBiometric,
+                        testTag = "toggle_biometric_lock"
                     )
                     HairlineDivider()
-                    GroupedRow(
+                    ToggleRow(
                         title = stringResource(R.string.settings_auto_launch),
-                        trailing = {
-                            Switch(
-                                checked = preferences.autoLaunchOnSwitch,
-                                onCheckedChange = onToggleAutoLaunch
-                            )
-                        }
+                        checked = preferences.autoLaunchOnSwitch,
+                        onCheckedChange = onToggleAutoLaunch,
+                        testTag = "toggle_auto_launch"
                     )
                     HairlineDivider()
-                    GroupedRow(
+                    ToggleRow(
                         title = stringResource(R.string.settings_isolate_ext),
                         subtitle = if (probeGate.canIsolateExternal) {
                             "Also swap external app files by default"
                         } else {
                             "Unavailable: external check did not pass"
                         },
-                        trailing = {
-                            Switch(
-                                checked = preferences.isolateExternalByDefault && probeGate.canIsolateExternal,
-                                enabled = probeGate.canIsolateExternal,
-                                onCheckedChange = onToggleIsolateExt
-                            )
-                        }
+                        checked = preferences.isolateExternalByDefault && probeGate.canIsolateExternal,
+                        enabled = probeGate.canIsolateExternal,
+                        onCheckedChange = onToggleIsolateExt,
+                        testTag = "toggle_isolate_ext"
                     )
                 }
             }
@@ -231,7 +223,7 @@ fun SettingsScreen(
                     GroupedRow(
                         title = stringResource(R.string.settings_trash),
                         subtitle = trashSubtitle,
-                        leading = { SettingsIconBadge(Icons.Rounded.DeleteOutline, c.secondary, c.secondaryContainer) },
+                        leading = { SettingsIconBadge(Icons.Rounded.DeleteOutline, c.accent, c.accentContainer) },
                         showChevron = true,
                         onClick = onOpenTrash,
                         testTag = "settings_trash_row"
@@ -297,7 +289,7 @@ fun SettingsScreen(
 
         item {
             Text(
-                text = "TwinSpace 1.0 · com.irexanon.twinspace",
+                text = "TwinSpace ${BuildConfig.VERSION_NAME} · ${BuildConfig.APPLICATION_ID}",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.labelTertiary,
                 modifier = Modifier.padding(horizontal = Spacing.sm)

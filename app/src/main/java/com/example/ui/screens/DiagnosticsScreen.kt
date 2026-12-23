@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,19 +29,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.ProbeGateState
 import com.example.root.DiagnosticLogEntry
+import com.example.ui.components.BannerTone
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusBanner
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinMonoFamily
 import com.example.ui.theme.TwinTheme
+import com.example.viewmodel.RecoveryNeededUi
 
 @Composable
 fun DiagnosticsScreen(
@@ -49,10 +54,13 @@ fun DiagnosticsScreen(
     probeGate: ProbeGateState,
     lastSwitchDurationMs: Long,
     logs: List<DiagnosticLogEntry>,
+    recoveryNeeded: RecoveryNeededUi? = null,
     onBack: () -> Unit,
     onOpenProbe: () -> Unit,
     onRunRecovery: () -> Unit,
-    onClearLogs: () -> Unit
+    onClearLogs: () -> Unit,
+    onCopiedReport: () -> Unit = {},
+    onCopiedLogs: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val c = TwinTheme.colors
@@ -75,6 +83,40 @@ fun DiagnosticsScreen(
                 }
                 Spacer(Modifier.width(Spacing.xxs))
                 Text("Diagnostics", style = MaterialTheme.typography.titleLarge, color = c.labelPrimary)
+            }
+        }
+
+        if (recoveryNeeded != null) {
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    StatusBanner(
+                        title = recoveryNeeded.title,
+                        body = recoveryNeeded.summary,
+                        tone = BannerTone.DANGER,
+                        actionLabel = "Copy diagnostic report",
+                        onAction = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Recovery Report", recoveryNeeded.diagnosticReport))
+                            onCopiedReport()
+                        },
+                        testTag = "diagnostics_recovery_needed_banner"
+                    )
+                    if (recoveryNeeded.diagnosticReport.isNotBlank()) {
+                        GroupedCard {
+                            Column(modifier = Modifier.padding(Spacing.md)) {
+                                Text(
+                                    text = recoveryNeeded.diagnosticReport,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
+                                    color = c.labelSecondary,
+                                    modifier = Modifier.testTag("diagnostics_recovery_report_text")
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -135,16 +177,27 @@ fun DiagnosticsScreen(
                     trailing = {
                         Row {
                             if (logs.isNotEmpty()) {
-                                TextButton(onClick = {
-                                    val text = logs.joinToString("\n") {
-                                        "[${it.timestamp}] ${if (it.success) "OK" else "FAIL"} ${it.action} ${it.detail}"
-                                    }
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Log", text))
-                                }) {
+                                TextButton(
+                                    onClick = {
+                                        val text = logs.joinToString("\n") {
+                                            "[${it.timestamp}] ${if (it.success) "OK" else "FAIL"} ${it.action} ${it.detail}"
+                                        }
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Log", text))
+                                        onCopiedLogs()
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = Spacing.touchMin)
+                                        .testTag("diagnostics_copy_logs")
+                                ) {
                                     Text("Copy", color = c.accent)
                                 }
-                                TextButton(onClick = onClearLogs) {
+                                TextButton(
+                                    onClick = onClearLogs,
+                                    modifier = Modifier
+                                        .heightIn(min = Spacing.touchMin)
+                                        .testTag("diagnostics_clear_logs")
+                                ) {
                                     Text("Clear", color = c.labelSecondary)
                                 }
                             }

@@ -20,15 +20,62 @@ class RecoveryEngine(
     data class RecoveryReport(
         val didRecover: Boolean,
         val summary: String,
-        val warning: String? = null
+        val warning: String? = null,
+        val recoveryNeeded: Boolean = false,
+        val diagnosticReport: String? = null
     )
+
+    /**
+     * One central guard for every vault-mutating entry point.
+     * MUST be called while the caller holds the global vault lock.
+     *
+     * Runs recovery first. If the journal file still exists afterwards (including when
+     * recovery paused or the journal is corrupt/unreadable), aborts immediately with a
+     * "Recovery needed" [EngineResult.Err] containing a copyable [diagnosticReport].
+     */
+    fun ensureSafeToProceed(): EngineResult<RecoveryReport> {
+        val report = recoverIfNeeded()
+        val after = journalStore.inspect()
+        if (after !is JournalStore.JournalReadResult.Absent || report.recoveryNeeded) {
+            val diag = report.diagnosticReport ?: buildDiagnosticReport(
+                summary = report.summary,
+                warning = report.warning,
+                inspection = after
+            )
+            return EngineResult.Err(
+                title = "Recovery needed",
+                detail = report.warning?.takeIf { it.isNotBlank() }
+                    ?: report.summary.ifBlank { "An unfinished or corrupt recovery journal is still present." },
+                nextStep = "No changes were made. Copy the diagnostic report in Diagnostics before retrying.",
+                errno = FileSystem.ERR_EEXIST,
+                diagnosticReport = diag
+            )
+        }
+        return EngineResult.Ok(report)
+    }
 
     /**
      * MUST be called while the caller holds the global vault lock.
      */
     fun recoverIfNeeded(): RecoveryReport {
-        val entry = journalStore.read() ?: return RecoveryReport(false, "No recovery needed")
-        val report = when (entry.operation) {
+        val entry = when (val inspection = journalStore.inspect()) {
+            JournalStore.JournalReadResult.Absent ->
+                return RecoveryReport(didRecover = false, summary = "No recovery needed")
+            is JournalStore.JournalReadResult.UnreadableOrCorrupt -> {
+                val summary = "Recovery needed: journal is unreadable or corrupt"
+                val warning = "${inspection.reason}. Journal preserved so no folders or metadata are modified."
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = summary,
+                    warning = warning,
+                    recoveryNeeded = true,
+                    diagnosticReport = buildDiagnosticReport(summary, warning, inspection)
+                )
+            }
+            is JournalStore.JournalReadResult.Valid -> inspection.entry
+        }
+
+        val rawReport = when (entry.operation) {
             JournalOperation.SWITCH -> recoverSwitch(entry)
             JournalOperation.RESET -> recoverReset(entry)
             JournalOperation.DELETE_SLOT -> recoverDeleteSlot(entry)
@@ -37,18 +84,23 @@ class RecoveryEngine(
             JournalOperation.RESTORE -> recoverStagedCopy(entry)
             JournalOperation.MIGRATE -> recoverMigration(entry)
         }
-        // Only re-enable for non-SWITCH operations here; SWITCH handles safe re-enable
-        // strictly after layout verification and BEFORE clearing the journal so a crash
-        // after unlinkFile(journal.json) never leaves the target app disabled.
-        if (entry.operation != JournalOperation.SWITCH &&
-            entry.packageName.isNotBlank() &&
-            Validators.isValidPackageName(entry.packageName)
-        ) {
-            if (entry.wasEnabledBefore && !fs.isPackageEnabled(entry.packageName)) {
-                fs.enablePackage(entry.packageName)
-            }
+        val after = journalStore.inspect()
+        val stillPresent = after !is JournalStore.JournalReadResult.Absent
+
+        return if (stillPresent) {
+            val diag = rawReport.diagnosticReport ?: buildDiagnosticReport(
+                summary = rawReport.summary,
+                warning = rawReport.warning,
+                inspection = after
+            )
+            rawReport.copy(
+                didRecover = false,
+                recoveryNeeded = true,
+                diagnosticReport = diag
+            )
+        } else {
+            rawReport
         }
-        return report
     }
 
     private enum class ScopeState {
@@ -541,63 +593,627 @@ class RecoveryEngine(
         }
     }
 
+    private fun pauseReport(pkg: String, warning: String): RecoveryReport =
+        RecoveryReport(
+            didRecover = false,
+            summary = "Recovery paused for $pkg",
+            warning = "$warning Journal preserved.",
+            recoveryNeeded = true
+        )
+
     private fun recoverReset(entry: JournalEntry): RecoveryReport {
-        val pkg = Validators.validatePackageName(entry.packageName)
+        val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in RESET journal.")
+        val slotId = entry.fromSlotId.takeIf { Validators.isValidSlotId(it) }
+            ?: return pauseReport(pkg, "Invalid slot ID in RESET journal.")
+        val trashId = runCatching { Validators.validateTrashId(entry.trashId) }.getOrNull()
+            ?: return pauseReport(pkg, "Missing or invalid trashId in RESET journal.")
+
+        val meta = metadataStore.readOrRebuild(pkg)
+            ?: return pauseReport(pkg, "Vault metadata missing for $pkg during RESET recovery.")
+        val slot = meta.slots.firstOrNull { it.id == slotId }
+            ?: return pauseReport(pkg, "Account slot '$slotId' missing from metadata during RESET recovery.")
+
+        val isActive = when (entry.phase) {
+            "RESET_ACTIVE" -> true
+            "RESET_PARKED" -> false
+            else -> meta.activeSlotId == slotId
+        }
+        if (isActive) {
+            fs.forceStopPackage(pkg)
+        }
         val uid = resolveUid(pkg, entry.capturedUid)
-        if (entry.fromSlotId.isNotBlank()) {
-            val meta = metadataStore.readOrRebuild(pkg)
-            if (meta != null && meta.activeSlotId == entry.fromSlotId && uid > 10000) {
-                ensureEmptyDirIfMissing(paths.liveCe(pkg), uid, entry.capturedCeCtx)
-                ensureEmptyDirIfMissing(paths.liveDe(pkg), uid, entry.capturedDeCtx)
+
+        data class ResetScope(
+            val scope: String,
+            val srcPath: String,
+            val trashDataPath: String,
+            val origIno: FileInode?
+        )
+
+        val scopes = buildList {
+            add(
+                ResetScope(
+                    "ce",
+                    if (isActive) paths.liveCe(pkg) else paths.slotCe(pkg, slotId),
+                    "${paths.trashDirCe(trashId)}/data",
+                    entry.liveCeInodeBefore
+                )
+            )
+            add(
+                ResetScope(
+                    "de",
+                    if (isActive) paths.liveDe(pkg) else paths.slotDe(pkg, slotId),
+                    "${paths.trashDirDe(trashId)}/data",
+                    entry.liveDeInodeBefore
+                )
+            )
+            if (entry.swapExt) {
+                add(
+                    ResetScope(
+                        "ext",
+                        if (isActive) paths.liveExt(pkg) else paths.slotExt(pkg, slotId),
+                        "${paths.trashDirExt(trashId)}/data",
+                        entry.liveExtInodeBefore
+                    )
+                )
             }
+        }
+
+        // 1. Validate current layout and finish moving any remaining original dirs to Trash.
+        for (s in scopes) {
+            val srcSt = fs.lstat(s.srcPath)
+            val trashSt = fs.lstat(s.trashDataPath)
+            if (srcSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in ${s.scope.uppercase()} during RESET recovery.")
+            }
+            if ((srcSt.exists && !srcSt.isDir) || (trashSt.exists && !trashSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in ${s.scope.uppercase()} during RESET recovery.")
+            }
+            val origIno = s.origIno
+            if (origIno != null) {
+                val atSrc = srcSt.isDir && srcSt.toInode() == origIno
+                val atTrash = trashSt.isDir && trashSt.toInode() == origIno
+                when {
+                    atSrc && !trashSt.exists -> {
+                        val rc = trashManager.moveDirToTrash(s.srcPath, s.scope, trashId, "data")
+                        if (rc != FileSystem.ERR_OK) {
+                            return pauseReport(pkg, "Could not move ${s.scope.uppercase()} to Trash (${fs.errnoName(rc)}).")
+                        }
+                    }
+                    atTrash && (!srcSt.exists || (isActive && srcSt.isDir && srcSt.toInode() != origIno)) -> Unit
+                    else -> return pauseReport(
+                        pkg,
+                        "Unexpected ${s.scope.uppercase()} folder layout during RESET recovery (expected inode $origIno)."
+                    )
+                }
+            } else {
+                if (trashSt.exists) {
+                    return pauseReport(pkg, "Unexpected Trash folder in ${s.scope.uppercase()} during RESET recovery.")
+                }
+                if (!isActive && srcSt.exists) {
+                    return pauseReport(pkg, "Unexpected parked folder in ${s.scope.uppercase()} during RESET recovery.")
+                }
+            }
+        }
+
+        // 2. For active account reset, ensure fresh empty live CE & DE dirs exist with proper owner/context.
+        if (isActive && uid > 10000) {
+            if (!ensureEmptyDirIfMissing(paths.liveCe(pkg), uid, entry.capturedCeCtx)) {
+                return pauseReport(pkg, "Could not recreate empty live CE directory during RESET recovery.")
+            }
+            if (!ensureEmptyDirIfMissing(paths.liveDe(pkg), uid, entry.capturedDeCtx)) {
+                return pauseReport(pkg, "Could not recreate empty live DE directory during RESET recovery.")
+            }
+        }
+
+        // 3. Ensure Trash manifest exists whenever any scope was moved to Trash.
+        val hasTrashCe = fs.lstat("${paths.trashDirCe(trashId)}/data").isDir
+        val hasTrashDe = fs.lstat("${paths.trashDirDe(trashId)}/data").isDir
+        val hasTrashExt = fs.lstat("${paths.trashDirExt(trashId)}/data").isDir
+        val anyTrashed = hasTrashCe || hasTrashDe || hasTrashExt
+        if (anyTrashed && !fs.lstat(paths.trashManifest(trashId)).isFile) {
+            val now = System.currentTimeMillis()
+            val mRc = trashManager.writeTrashManifest(
+                TrashItem(
+                    trashId = trashId,
+                    origin = TrashOrigin.RESET_DATA,
+                    packageName = pkg,
+                    slotId = slotId,
+                    displayName = "${slot.name} (reset)",
+                    hasCe = hasTrashCe,
+                    hasDe = hasTrashDe,
+                    hasExt = hasTrashExt,
+                    sizeBytes = TreeOps.computeDirSize(fs, paths.trashDirCe(trashId)) +
+                        TreeOps.computeDirSize(fs, paths.trashDirDe(trashId)) +
+                        TreeOps.computeDirSize(fs, paths.trashDirExt(trashId)),
+                    createdAtMs = now,
+                    expiresAtMs = now + TrashManager.RETENTION_MS
+                )
+            )
+            if (mRc != FileSystem.ERR_OK) {
+                return pauseReport(pkg, "Could not write Trash manifest (${fs.errnoName(mRc)}) during RESET recovery.")
+            }
+        }
+
+        // 4. Strictly verify final RESET layout before touching metadata or clearing journal.
+        for (s in scopes) {
+            val srcSt = fs.lstat(s.srcPath)
+            val trashSt = fs.lstat(s.trashDataPath)
+            if (srcSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Verification failed: symlink in ${s.scope.uppercase()} after RESET recovery.")
+            }
+            if (s.origIno != null) {
+                if (!trashSt.isDir || trashSt.toInode() != s.origIno) {
+                    return pauseReport(pkg, "Verification failed: ${s.scope.uppercase()} original data not verified in Trash.")
+                }
+                if (srcSt.exists && srcSt.toInode() == s.origIno) {
+                    return pauseReport(pkg, "Verification failed: ${s.scope.uppercase()} still holds pre-reset folder.")
+                }
+            }
+            if (!isActive && srcSt.exists) {
+                return pauseReport(pkg, "Verification failed: parked ${s.scope.uppercase()} folder still exists after RESET.")
+            }
+        }
+        if (isActive && uid > 10000) {
+            val ceNow = fs.lstat(paths.liveCe(pkg))
+            val deNow = fs.lstat(paths.liveDe(pkg))
+            if (!ceNow.isDir || !deNow.isDir) {
+                return pauseReport(pkg, "Verification failed: fresh live CE/DE directory missing after RESET.")
+            }
+            if (entry.liveCeInodeBefore != null && ceNow.toInode() == entry.liveCeInodeBefore) {
+                return pauseReport(pkg, "Verification failed: live CE still has pre-reset inode.")
+            }
+            if (entry.liveDeInodeBefore != null && deNow.toInode() == entry.liveDeInodeBefore) {
+                return pauseReport(pkg, "Verification failed: live DE still has pre-reset inode.")
+            }
+        }
+        if (anyTrashed && !fs.lstat(paths.trashManifest(trashId)).isFile) {
+            return pauseReport(pkg, "Verification failed: Trash manifest missing after RESET.")
+        }
+
+        // 5. Commit metadata, then re-enable & clear journal.
+        val metaRc = metadataStore.write(
+            meta.copy(
+                slots = meta.slots.map {
+                    if (it.id == slotId) it.copy(
+                        cachedSizeBytes = 0L,
+                        ceInode = if (isActive) fs.lstat(paths.liveCe(pkg)).toInode() else null,
+                        deInode = if (isActive) fs.lstat(paths.liveDe(pkg)).toInode() else null,
+                        extInode = null
+                    ) else it
+                }
+            )
+        )
+        if (metaRc != FileSystem.ERR_OK) {
+            return pauseReport(pkg, "Could not update metadata (${fs.errnoName(metaRc)}) during RESET recovery.")
         }
         return clearAndReport(entry, "Recovered interrupted account reset for $pkg")
     }
 
     private fun recoverDeleteSlot(entry: JournalEntry): RecoveryReport {
-        val pkg = Validators.validatePackageName(entry.packageName)
+        val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in DELETE_SLOT journal.")
+        val slotId = entry.fromSlotId.takeIf { Validators.isValidSlotId(it) }
+            ?: return pauseReport(pkg, "Invalid slot ID in DELETE_SLOT journal.")
+        val trashId = runCatching { Validators.validateTrashId(entry.trashId) }.getOrNull()
+            ?: return pauseReport(pkg, "Missing or invalid trashId in DELETE_SLOT journal.")
+
         val meta = metadataStore.readOrRebuild(pkg)
-        if (meta != null && entry.fromSlotId.isNotBlank()) {
-            // If slot data is no longer in parked dirs, ensure metadata reflects removal.
-            val ceExists = fs.lstat(paths.slotCe(pkg, entry.fromSlotId)).exists
-            val deExists = fs.lstat(paths.slotDe(pkg, entry.fromSlotId)).exists
-            if (!ceExists && !deExists && entry.fromSlotId != meta.activeSlotId) {
-                metadataStore.write(meta.copy(slots = meta.slots.filterNot { it.id == entry.fromSlotId }))
+            ?: return pauseReport(pkg, "Vault metadata missing for $pkg during DELETE_SLOT recovery.")
+        if (meta.activeSlotId == slotId) {
+            return pauseReport(pkg, "Refusing to complete DELETE_SLOT for currently active account '$slotId'.")
+        }
+
+        data class DeleteScope(
+            val scope: String,
+            val slotPath: String,
+            val trashDataPath: String,
+            val origIno: FileInode?
+        )
+
+        val scopes = listOf(
+            DeleteScope("ce", paths.slotCe(pkg, slotId), "${paths.trashDirCe(trashId)}/data", entry.liveCeInodeBefore),
+            DeleteScope("de", paths.slotDe(pkg, slotId), "${paths.trashDirDe(trashId)}/data", entry.liveDeInodeBefore),
+            DeleteScope("ext", paths.slotExt(pkg, slotId), "${paths.trashDirExt(trashId)}/data", entry.liveExtInodeBefore)
+        )
+
+        for (s in scopes) {
+            val slotSt = fs.lstat(s.slotPath)
+            val trashSt = fs.lstat(s.trashDataPath)
+            if (slotSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in ${s.scope.uppercase()} during DELETE_SLOT recovery.")
+            }
+            if ((slotSt.exists && !slotSt.isDir) || (trashSt.exists && !trashSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in ${s.scope.uppercase()} during DELETE_SLOT recovery.")
+            }
+            val origIno = s.origIno
+            if (origIno != null) {
+                val atSlot = slotSt.isDir && slotSt.toInode() == origIno
+                val atTrash = trashSt.isDir && trashSt.toInode() == origIno
+                when {
+                    atSlot && !trashSt.exists -> {
+                        val rc = trashManager.moveDirToTrash(s.slotPath, s.scope, trashId, "data")
+                        if (rc != FileSystem.ERR_OK) {
+                            return pauseReport(pkg, "Could not move ${s.scope.uppercase()} to Trash (${fs.errnoName(rc)}).")
+                        }
+                    }
+                    atTrash && !slotSt.exists -> Unit
+                    else -> return pauseReport(
+                        pkg,
+                        "Unexpected ${s.scope.uppercase()} folder layout during DELETE_SLOT recovery (expected inode $origIno)."
+                    )
+                }
+            } else {
+                if (slotSt.exists || trashSt.exists) {
+                    return pauseReport(pkg, "Unexpected ${s.scope.uppercase()} folder during DELETE_SLOT recovery.")
+                }
+            }
+        }
+
+        // Ensure Trash manifest exists.
+        val hasCe = fs.lstat("${paths.trashDirCe(trashId)}/data").isDir
+        val hasDe = fs.lstat("${paths.trashDirDe(trashId)}/data").isDir
+        val hasExt = fs.lstat("${paths.trashDirExt(trashId)}/data").isDir
+        if (!fs.lstat(paths.trashManifest(trashId)).isFile) {
+            val slotName = meta.slots.firstOrNull { it.id == slotId }?.name ?: slotId
+            val now = System.currentTimeMillis()
+            val mRc = trashManager.writeTrashManifest(
+                TrashItem(
+                    trashId = trashId,
+                    origin = TrashOrigin.DELETED_ACCOUNT,
+                    packageName = pkg,
+                    slotId = slotId,
+                    displayName = slotName,
+                    hasCe = hasCe,
+                    hasDe = hasDe,
+                    hasExt = hasExt,
+                    sizeBytes = TreeOps.computeDirSize(fs, paths.trashDirCe(trashId)) +
+                        TreeOps.computeDirSize(fs, paths.trashDirDe(trashId)) +
+                        TreeOps.computeDirSize(fs, paths.trashDirExt(trashId)),
+                    createdAtMs = now,
+                    expiresAtMs = now + TrashManager.RETENTION_MS
+                )
+            )
+            if (mRc != FileSystem.ERR_OK) {
+                return pauseReport(pkg, "Could not write Trash manifest (${fs.errnoName(mRc)}) during DELETE_SLOT recovery.")
+            }
+        }
+
+        // Strict verification of final layout before updating metadata or clearing journal.
+        for (s in scopes) {
+            val slotSt = fs.lstat(s.slotPath)
+            val trashSt = fs.lstat(s.trashDataPath)
+            if (slotSt.exists) {
+                return pauseReport(pkg, "Verification failed: parked ${s.scope.uppercase()} folder still exists.")
+            }
+            if (s.origIno != null && (!trashSt.isDir || trashSt.toInode() != s.origIno)) {
+                return pauseReport(pkg, "Verification failed: deleted ${s.scope.uppercase()} folder not verified in Trash.")
+            }
+        }
+        if (!fs.lstat(paths.trashManifest(trashId)).isFile) {
+            return pauseReport(pkg, "Verification failed: Trash manifest missing after DELETE_SLOT.")
+        }
+
+        if (meta.slots.any { it.id == slotId }) {
+            val metaRc = metadataStore.write(meta.copy(slots = meta.slots.filterNot { it.id == slotId }))
+            if (metaRc != FileSystem.ERR_OK) {
+                return pauseReport(pkg, "Could not update metadata (${fs.errnoName(metaRc)}) during DELETE_SLOT recovery.")
             }
         }
         return clearAndReport(entry, "Recovered interrupted delete for $pkg")
     }
 
     private fun recoverRemoveApp(entry: JournalEntry): RecoveryReport {
-        return clearAndReport(entry, "Recovered interrupted app removal for ${entry.packageName}")
+        val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in REMOVE_APP journal.")
+        val keepSlotId = entry.fromSlotId.takeIf { Validators.isValidSlotId(it) }
+            ?: return pauseReport(pkg, "Invalid kept slot ID in REMOVE_APP journal.")
+        val appTrashId = runCatching { Validators.validateTrashId(entry.trashId) }.getOrNull()
+            ?: return pauseReport(pkg, "Missing or invalid app vault trashId in REMOVE_APP journal.")
+
+        // Verify the kept live app folder was never disturbed.
+        val liveCeSt = fs.lstat(paths.liveCe(pkg))
+        if (liveCeSt.isSymlink) {
+            return pauseReport(pkg, "Symlink detected at live CE path during REMOVE_APP recovery.")
+        }
+        if (entry.liveCeInodeBefore != null && liveCeSt.toInode() != entry.liveCeInodeBefore) {
+            return pauseReport(pkg, "Live CE inode mismatch during REMOVE_APP recovery (expected ${entry.liveCeInodeBefore}).")
+        }
+
+        data class AppDirScope(
+            val scope: String,
+            val appDir: String,
+            val slotsDir: String,
+            val trashAppVault: String,
+            val expectedIno: FileInode?
+        )
+
+        val appScopes = listOf(
+            AppDirScope("ce", paths.appDirCe(pkg), paths.slotsDirCe(pkg), "${paths.trashDirCe(appTrashId)}/app_vault", entry.targetCeInodeBefore),
+            AppDirScope("de", paths.appDirDe(pkg), paths.slotsDirDe(pkg), "${paths.trashDirDe(appTrashId)}/app_vault", entry.targetDeInodeBefore),
+            AppDirScope("ext", paths.appDirExt(pkg), paths.slotsDirExt(pkg), "${paths.trashDirExt(appTrashId)}/app_vault", entry.targetExtInodeBefore)
+        )
+
+        // Reject symlinks/non-dirs and unexpected inodes before moving anything.
+        for (s in appScopes) {
+            val dirSt = fs.lstat(s.appDir)
+            val trashSt = fs.lstat(s.trashAppVault)
+            if (dirSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in ${s.scope.uppercase()} app vault during REMOVE_APP recovery.")
+            }
+            if ((dirSt.exists && !dirSt.isDir) || (trashSt.exists && !trashSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in ${s.scope.uppercase()} app vault during REMOVE_APP recovery.")
+            }
+            if (s.expectedIno != null) {
+                val atVault = dirSt.isDir && dirSt.toInode() == s.expectedIno
+                val atTrash = trashSt.isDir && trashSt.toInode() == s.expectedIno
+                if (!((atVault && !trashSt.exists) || (atTrash && !dirSt.exists))) {
+                    return pauseReport(
+                        pkg,
+                        "Unexpected ${s.scope.uppercase()} app vault layout during REMOVE_APP recovery (expected inode ${s.expectedIno})."
+                    )
+                }
+            } else if (dirSt.exists || trashSt.exists) {
+                return pauseReport(pkg, "Unexpected ${s.scope.uppercase()} app vault folder during REMOVE_APP recovery.")
+            }
+        }
+
+        // Discover parked slot metadata from vault meta.json (if still in vault) or from trashed app_vault/meta.json.
+        val metaFromVault = metadataStore.read(pkg)
+        val metaFromTrashedAppVault = run {
+            val raw = fs.readFileNoFollow("${paths.trashDirCe(appTrashId)}/app_vault/meta.json", maxBytes = 256 * 1024)
+                ?: return@run null
+            val obj = SimpleJson.parseObject(raw.decodeToString()) ?: return@run null
+            obj.optObjectList("slots").associate { m ->
+                m.optString("id") to Validators.sanitizeDisplayName(m.optString("name"), m.optString("id"))
+            }
+        }
+        val slotNames = buildMap {
+            metaFromTrashedAppVault?.let { putAll(it) }
+            metaFromVault?.slots?.forEach { put(it.id, it.name) }
+        }
+
+        val remainingSlotIds = linkedSetOf<String>()
+        slotNames.keys.filter { Validators.isValidSlotId(it) && it != keepSlotId }.forEach { remainingSlotIds += it }
+        for (s in appScopes) {
+            if (fs.lstat(s.slotsDir).isDir) {
+                fs.listDir(s.slotsDir)
+                    ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidSlotId(it.name) && it.name != keepSlotId }
+                    ?.forEach { remainingSlotIds += it.name }
+            }
+        }
+
+        // Move any remaining parked slots to their deterministic Trash IDs and ensure manifests exist.
+        val now = System.currentTimeMillis()
+        for (slotId in remainingSlotIds) {
+            val slotTrashId = trashManager.deterministicTrashId(appTrashId, slotId)
+            val ceSlot = paths.slotCe(pkg, slotId)
+            val deSlot = paths.slotDe(pkg, slotId)
+            val extSlot = paths.slotExt(pkg, slotId)
+            if (fs.lstat(ceSlot).isSymlink || fs.lstat(deSlot).isSymlink || fs.lstat(extSlot).isSymlink) {
+                return pauseReport(pkg, "Symlink detected in parked slot '$slotId' during REMOVE_APP recovery.")
+            }
+            if (fs.lstat(ceSlot).isDir) {
+                val rc = trashManager.moveDirToTrash(ceSlot, "ce", slotTrashId, "data")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move slot '$slotId' CE to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+            if (fs.lstat(deSlot).isDir) {
+                val rc = trashManager.moveDirToTrash(deSlot, "de", slotTrashId, "data")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move slot '$slotId' DE to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+            if (fs.lstat(extSlot).isDir) {
+                val rc = trashManager.moveDirToTrash(extSlot, "ext", slotTrashId, "data")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move slot '$slotId' EXT to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+            val hasCe = fs.lstat("${paths.trashDirCe(slotTrashId)}/data").isDir
+            val hasDe = fs.lstat("${paths.trashDirDe(slotTrashId)}/data").isDir
+            val hasExt = fs.lstat("${paths.trashDirExt(slotTrashId)}/data").isDir
+            if (hasCe || hasDe || hasExt) {
+                val existing = trashManager.readManifest(slotTrashId)
+                if (existing == null || existing.hasCe != hasCe || existing.hasDe != hasDe || existing.hasExt != hasExt) {
+                    val mRc = trashManager.writeTrashManifest(
+                        TrashItem(
+                            trashId = slotTrashId,
+                            origin = TrashOrigin.REMOVED_APP,
+                            packageName = pkg,
+                            slotId = slotId,
+                            displayName = slotNames[slotId] ?: slotId,
+                            hasCe = hasCe,
+                            hasDe = hasDe,
+                            hasExt = hasExt,
+                            sizeBytes = TreeOps.computeDirSize(fs, paths.trashDirCe(slotTrashId)) +
+                                TreeOps.computeDirSize(fs, paths.trashDirDe(slotTrashId)) +
+                                TreeOps.computeDirSize(fs, paths.trashDirExt(slotTrashId)),
+                            createdAtMs = now,
+                            expiresAtMs = now + TrashManager.RETENTION_MS
+                        )
+                    )
+                    if (mRc != FileSystem.ERR_OK) {
+                        return pauseReport(pkg, "Could not write Trash manifest for slot '$slotId' (${fs.errnoName(mRc)}).")
+                    }
+                }
+            }
+        }
+
+        // Move any remaining app vault folders into appTrashId/app_vault.
+        for (s in appScopes) {
+            if (fs.lstat(s.appDir).isDir) {
+                val rc = trashManager.moveDirToTrash(s.appDir, s.scope, appTrashId, "app_vault")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move ${s.scope.uppercase()} app vault to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+        }
+
+        // Strictly verify final layout before clearing journal.
+        if (entry.liveCeInodeBefore != null && fs.lstat(paths.liveCe(pkg)).toInode() != entry.liveCeInodeBefore) {
+            return pauseReport(pkg, "Verification failed: live CE directory changed during REMOVE_APP recovery.")
+        }
+        for (s in appScopes) {
+            if (fs.lstat(s.appDir).exists) {
+                return pauseReport(pkg, "Verification failed: ${s.scope.uppercase()} app vault folder still exists.")
+            }
+            if (s.expectedIno != null) {
+                val trashSt = fs.lstat(s.trashAppVault)
+                if (!trashSt.isDir || trashSt.toInode() != s.expectedIno) {
+                    return pauseReport(pkg, "Verification failed: ${s.scope.uppercase()} app vault not verified in Trash.")
+                }
+            }
+        }
+        for (slotId in remainingSlotIds) {
+            val slotTrashId = trashManager.deterministicTrashId(appTrashId, slotId)
+            val hasAny = fs.lstat("${paths.trashDirCe(slotTrashId)}/data").isDir ||
+                fs.lstat("${paths.trashDirDe(slotTrashId)}/data").isDir ||
+                fs.lstat("${paths.trashDirExt(slotTrashId)}/data").isDir
+            if (hasAny && !fs.lstat(paths.trashManifest(slotTrashId)).isFile) {
+                return pauseReport(pkg, "Verification failed: Trash manifest missing for removed slot '$slotId'.")
+            }
+        }
+
+        return clearAndReport(entry, "Recovered interrupted app removal for $pkg")
     }
 
     private fun recoverStagedCopy(entry: JournalEntry): RecoveryReport {
-        val pkg = Validators.validatePackageName(entry.packageName)
+        val opLabel = entry.operation.name
+        val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in $opLabel journal.")
         val slotId = entry.toSlotId.takeIf { Validators.isValidSlotId(it) }
-        if (slotId != null) {
-            val cePart = paths.slotCePart(pkg, slotId)
-            val dePart = paths.slotDePart(pkg, slotId)
-            val extPart = paths.slotExtPart(pkg, slotId)
-            if (fs.lstat(cePart).exists) TreeOps.purgeTrashOrPart(fs, cePart, paths)
-            if (fs.lstat(dePart).exists) TreeOps.purgeTrashOrPart(fs, dePart, paths)
-            if (fs.lstat(extPart).exists) TreeOps.purgeTrashOrPart(fs, extPart, paths)
+            ?: return pauseReport(pkg, "Invalid target slot ID in $opLabel journal.")
+
+        val cePart = paths.slotCePart(pkg, slotId)
+        val dePart = paths.slotDePart(pkg, slotId)
+        val extPart = paths.slotExtPart(pkg, slotId)
+        val ceFinal = paths.slotCe(pkg, slotId)
+        val deFinal = paths.slotDe(pkg, slotId)
+        val extFinal = paths.slotExt(pkg, slotId)
+
+        val allPaths = listOf(cePart, dePart, extPart, ceFinal, deFinal, extFinal)
+        for (p in allPaths) {
+            val st = fs.lstat(p)
+            if (st.isSymlink) {
+                return pauseReport(pkg, "Symlink detected at $p during $opLabel recovery.")
+            }
+            if (st.exists && !st.isDir) {
+                return pauseReport(pkg, "Non-directory detected at $p during $opLabel recovery.")
+            }
+        }
+
+        val meta = metadataStore.read(pkg)
+        val committedSlot = meta?.slots?.firstOrNull { it.id == slotId }
+
+        if (committedSlot != null) {
+            // Operation already wrote metadata: verify committed final layout strictly before clearing journal.
+            if (meta.activeSlotId == slotId) {
+                return pauseReport(pkg, "Unexpected active target slot '$slotId' during $opLabel recovery.")
+            }
+            if (fs.lstat(cePart).exists || fs.lstat(dePart).exists || fs.lstat(extPart).exists) {
+                return pauseReport(pkg, "Leftover .part folder found alongside committed slot '$slotId'.")
+            }
+            val ceOk = committedSlot.ceInode == null || fs.lstat(ceFinal).let { it.isDir && it.toInode() == committedSlot.ceInode }
+            val deOk = committedSlot.deInode == null || fs.lstat(deFinal).let { it.isDir && it.toInode() == committedSlot.deInode }
+            val extOk = committedSlot.extInode == null || fs.lstat(extFinal).let { it.isDir && it.toInode() == committedSlot.extInode }
+            if (!ceOk || !deOk || !extOk) {
+                return pauseReport(pkg, "Committed slot '$slotId' directories do not match metadata inodes.")
+            }
+            return clearAndReport(entry, "Verified completed ${opLabel.lowercase()} for $pkg")
+        }
+
+        // Not committed in metadata: remove any `.part` staging dirs and quarantine any partially renamed final dirs.
+        for (part in listOf(cePart, dePart, extPart)) {
+            if (fs.lstat(part).exists) {
+                val rc = TreeOps.purgeTrashOrPart(fs, part, paths)
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not clean up staging folder $part (${fs.errnoName(rc)}).")
+                }
+            }
+        }
+        val partialFinals = listOf("ce" to ceFinal, "de" to deFinal, "ext" to extFinal)
+            .filter { (_, p) -> fs.lstat(p).exists }
+        if (partialFinals.isNotEmpty()) {
+            val quarantineTrashId = trashManager.newTrashId()
+            for ((scope, path) in partialFinals) {
+                val rc = trashManager.moveDirToTrash(path, scope, quarantineTrashId, "incomplete_staged")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move incomplete $scope folder to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+        }
+
+        // Strictly verify no staging or unreferenced final directories remain before clearing journal.
+        for (p in allPaths) {
+            if (fs.lstat(p).exists) {
+                return pauseReport(pkg, "Verification failed: leftover folder $p still exists after $opLabel cleanup.")
+            }
         }
         return clearAndReport(entry, "Cleaned up incomplete staging folder for $pkg")
     }
 
     private fun recoverMigration(entry: JournalEntry): RecoveryReport {
         val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in MIGRATE journal.")
         val slotId = entry.toSlotId.takeIf { Validators.isValidSlotId(it) }
-        if (pkg != null && slotId != null) {
-            listOf(
-                paths.slotCePart(pkg, slotId),
-                paths.slotDePart(pkg, slotId),
-                paths.slotExtPart(pkg, slotId)
-            ).forEach { part ->
-                if (fs.lstat(part).exists) TreeOps.purgeTrashOrPart(fs, part, paths)
+            ?: return pauseReport(pkg, "Invalid target slot ID in MIGRATE journal.")
+
+        val legacySlotDir = paths.legacySlotDir(pkg, slotId)
+        val scopes = listOf(
+            Triple("ce", paths.slotCePart(pkg, slotId), paths.slotCe(pkg, slotId)),
+            Triple("de", paths.slotDePart(pkg, slotId), paths.slotDe(pkg, slotId)),
+            Triple("ext", paths.slotExtPart(pkg, slotId), paths.slotExt(pkg, slotId))
+        )
+
+        // 1. Validate no symlinks, non-dirs, or simultaneous .part + final conflicts.
+        for ((scope, partPath, finalPath) in scopes) {
+            val partSt = fs.lstat(partPath)
+            val finalSt = fs.lstat(finalPath)
+            if (partSt.isSymlink || finalSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in ${scope.uppercase()} during MIGRATE recovery.")
+            }
+            if ((partSt.exists && !partSt.isDir) || (finalSt.exists && !finalSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in ${scope.uppercase()} during MIGRATE recovery.")
+            }
+            if (partSt.exists && finalSt.exists) {
+                return pauseReport(pkg, "Both .part and final folders exist for ${scope.uppercase()} during MIGRATE recovery.")
             }
         }
+
+        // 2. Purge any remaining `.part` staging dirs.
+        for ((scope, partPath, _) in scopes) {
+            if (fs.lstat(partPath).exists) {
+                val rc = TreeOps.purgeTrashOrPart(fs, partPath, paths)
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not clean up ${scope.uppercase()} migration staging folder (${fs.errnoName(rc)}).")
+                }
+            }
+        }
+
+        // 3. Strictly verify final layout: no `.part` dirs remain, and for every scope either
+        // the verified final folder is present OR the legacy source is still intact so migration can resume.
+        for ((scope, partPath, finalPath) in scopes) {
+            if (fs.lstat(partPath).exists) {
+                return pauseReport(pkg, "Verification failed: ${scope.uppercase()} .part folder still exists after MIGRATE cleanup.")
+            }
+            val finalSt = fs.lstat(finalPath)
+            val legacySt = fs.lstat("$legacySlotDir/$scope")
+            if (legacySt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in legacy ${scope.uppercase()} folder during MIGRATE recovery.")
+            }
+            if (finalSt.exists && !finalSt.isDir) {
+                return pauseReport(pkg, "Verification failed: ${scope.uppercase()} final path is not a directory.")
+            }
+        }
+        val anyFinal = scopes.any { (_, _, finalPath) -> fs.lstat(finalPath).isDir }
+        val legacyIntact = fs.lstat(legacySlotDir).isDir
+        if (!anyFinal && !legacyIntact) {
+            return pauseReport(pkg, "Verification failed: neither migrated slot nor legacy source exists for $pkg/$slotId.")
+        }
+
         return clearAndReport(entry, "Cleared interrupted migration step (old vault untouched; migration can resume)")
     }
 
@@ -664,13 +1280,17 @@ class RecoveryEngine(
         if (parent.isNotEmpty()) fs.fsyncDir(parent)
     }
 
-    private fun ensureEmptyDirIfMissing(path: String, uid: Int, ctx: String) {
-        if (fs.lstat(path).exists) return
-        if (fs.mkdirSingle(path, 0b111_000_000) == FileSystem.ERR_OK) {
+    private fun ensureEmptyDirIfMissing(path: String, uid: Int, ctx: String): Boolean {
+        val st = fs.lstat(path)
+        if (st.exists) return st.isDir
+        val rc = fs.mkdirSingle(path, 0b111_000_000)
+        if (rc != FileSystem.ERR_OK) return false
+        if (uid > 10000) {
             fs.lchownNoFollow(path, uid, uid)
-            if (ctx.isNotBlank()) fs.lsetSelinuxContext(path, ctx)
-            fs.fsyncDir(path.substringBeforeLast('/'))
         }
+        if (ctx.isNotBlank()) fs.lsetSelinuxContext(path, ctx)
+        fs.fsyncDir(path.substringBeforeLast('/'))
+        return fs.lstat(path).isDir
     }
 
     private fun resolveUid(pkg: String, fallback: Int): Int {
@@ -679,7 +1299,97 @@ class RecoveryEngine(
     }
 
     private fun clearAndReport(entry: JournalEntry, message: String): RecoveryReport {
-        journalStore.clear()
+        // Re-enable target app strictly AFTER layout verification and BEFORE clearing journal
+        // so a crash immediately after unlinkFile(journal.json) never leaves the app disabled.
+        if (entry.wasEnabledBefore &&
+            entry.packageName.isNotBlank() &&
+            Validators.isValidPackageName(entry.packageName) &&
+            !fs.isPackageEnabled(entry.packageName)
+        ) {
+            fs.enablePackage(entry.packageName)
+        }
+        val clrRc = journalStore.clear()
+        if (clrRc != FileSystem.ERR_OK) {
+            return RecoveryReport(
+                didRecover = false,
+                summary = "Could not clear recovery journal for ${entry.packageName}",
+                warning = "Journal clear failed (${fs.errnoName(clrRc)}). Journal preserved.",
+                recoveryNeeded = true
+            )
+        }
         return RecoveryReport(didRecover = true, summary = message)
     }
+
+    private fun buildDiagnosticReport(
+        summary: String,
+        warning: String?,
+        inspection: JournalStore.JournalReadResult
+    ): String = buildString {
+        appendLine("TwinSpace Recovery Diagnostic Report")
+        appendLine("Summary: $summary")
+        if (!warning.isNullOrBlank()) {
+            appendLine("Warning: $warning")
+        }
+        val jPath = paths.journalFile()
+        val jStat = fs.lstat(jPath)
+        appendLine("Journal path: $jPath")
+        appendLine(
+            "Journal stat: errno=${fs.errnoName(jStat.errno)} exists=${jStat.exists} " +
+                "file=${jStat.isFile} dir=${jStat.isDir} symlink=${jStat.isSymlink} " +
+                "size=${jStat.size} dev=${jStat.dev} ino=${jStat.ino}"
+        )
+        when (inspection) {
+            JournalStore.JournalReadResult.Absent -> appendLine("Journal state: ABSENT")
+            is JournalStore.JournalReadResult.UnreadableOrCorrupt -> {
+                appendLine("Journal state: UNREADABLE_OR_CORRUPT (${inspection.reason})")
+                if (inspection.rawSnippet.isNotBlank()) {
+                    appendLine("Journal snippet: ${inspection.rawSnippet}")
+                }
+            }
+            is JournalStore.JournalReadResult.Valid -> {
+                val e = inspection.entry
+                appendLine(
+                    "Journal entry: opId=${e.opId} op=${e.operation} phase=${e.phase} " +
+                        "pkg=${e.packageName} from=${e.fromSlotId} to=${e.toSlotId} " +
+                        "swapExt=${e.swapExt} wasEnabled=${e.wasEnabledBefore} uid=${e.capturedUid}"
+                )
+                appendLine(
+                    "Journal inodes: liveCe=${e.liveCeInodeBefore} liveDe=${e.liveDeInodeBefore} liveExt=${e.liveExtInodeBefore} " +
+                        "targetCe=${e.targetCeInodeBefore} targetDe=${e.targetDeInodeBefore} targetExt=${e.targetExtInodeBefore}"
+                )
+                if (e.lastError.isNotBlank()) {
+                    appendLine("Last error: ${e.lastError}")
+                }
+                if (Validators.isValidPackageName(e.packageName)) {
+                    val pkg = e.packageName
+                    val meta = metadataStore.read(pkg)
+                    appendLine("Metadata activeSlotId=${meta?.activeSlotId ?: "<missing>"} enabled=${fs.isPackageEnabled(pkg)} uid=${fs.getPackageUid(pkg)}")
+                    if (e.operation == JournalOperation.SWITCH &&
+                        Validators.isValidSlotId(e.fromSlotId) &&
+                        Validators.isValidSlotId(e.toSlotId)
+                    ) {
+                        fun statLine(label: String, p: String) {
+                            val st = fs.lstat(p)
+                            val count = if (st.isDir) fs.countDirEntries(p) else -1
+                            appendLine("  $label ($p): exists=${st.exists} dir=${st.isDir} symlink=${st.isSymlink} dev=${st.dev} ino=${st.ino} uid=${st.uid} entries=$count")
+                        }
+                        statLine("ce.live", paths.liveCe(pkg))
+                        statLine("ce.from", paths.slotCe(pkg, e.fromSlotId))
+                        statLine("ce.fromTmp", paths.slotCeTmp(pkg, e.fromSlotId))
+                        statLine("ce.to", paths.slotCe(pkg, e.toSlotId))
+                        statLine("de.live", paths.liveDe(pkg))
+                        statLine("de.from", paths.slotDe(pkg, e.fromSlotId))
+                        statLine("de.fromTmp", paths.slotDeTmp(pkg, e.fromSlotId))
+                        statLine("de.to", paths.slotDe(pkg, e.toSlotId))
+                        if (e.swapExt) {
+                            statLine("ext.live", paths.liveExt(pkg))
+                            statLine("ext.from", paths.slotExt(pkg, e.fromSlotId))
+                            statLine("ext.fromTmp", paths.slotExtTmp(pkg, e.fromSlotId))
+                            statLine("ext.to", paths.slotExt(pkg, e.toSlotId))
+                        }
+                    }
+                }
+            }
+        }
+    }.trimEnd()
 }

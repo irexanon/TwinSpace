@@ -27,26 +27,26 @@ enum class AppThemeMode(val key: String, val label: String) {
 }
 
 enum class BackdropStyle(val key: String, val label: String) {
+    NONE("NONE", "Off"),
     AURORA("AURORA", "Aurora"),
     SPACE("SPACE", "Space"),
     PARTICLES("PARTICLES", "Particles"),
     ORBS("ORBS", "Orbs"),
-    WAVES("WAVES", "Waves"),
-    NONE("NONE", "None");
+    WAVES("WAVES", "Waves");
 
     companion object {
         fun fromKey(key: String): BackdropStyle =
-            entries.firstOrNull { it.key == key } ?: AURORA
+            entries.firstOrNull { it.key == key } ?: NONE
     }
 }
 
 data class SpacePreferences(
     val themeMode: String = AppThemeMode.SYSTEM.key,
-    val themePresetId: String = "twinn",
-    val backdropStyle: String = BackdropStyle.AURORA.key,
+    val themePresetId: String = "clean",
+    val backdropStyle: String = BackdropStyle.NONE.key,
     val dynamicColor: Boolean = false,
     val pureBlack: Boolean = false,
-    val glassCards: Boolean = true,
+    val glassCards: Boolean = false,
     val cardOutlines: Boolean = true,
     val floatingHeader: Boolean = false,
     val biometricLockEnabled: Boolean = false,
@@ -79,11 +79,11 @@ class SpacePreferencesRepository(private val context: Context) {
     val preferencesFlow: Flow<SpacePreferences> = context.twinSpaceDataStore.data.map { prefs ->
         SpacePreferences(
             themeMode = prefs[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM.key,
-            themePresetId = prefs[KEY_THEME_PRESET] ?: "twinn",
-            backdropStyle = prefs[KEY_BACKDROP_STYLE] ?: BackdropStyle.AURORA.key,
+            themePresetId = prefs[KEY_THEME_PRESET] ?: "clean",
+            backdropStyle = prefs[KEY_BACKDROP_STYLE] ?: BackdropStyle.NONE.key,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             pureBlack = prefs[KEY_PURE_BLACK] ?: false,
-            glassCards = prefs[KEY_GLASS_CARDS] ?: true,
+            glassCards = prefs[KEY_GLASS_CARDS] ?: false,
             cardOutlines = prefs[KEY_CARD_OUTLINES] ?: true,
             floatingHeader = prefs[KEY_FLOATING_HEADER] ?: false,
             biometricLockEnabled = prefs[KEY_BIOMETRIC_LOCK] ?: false,

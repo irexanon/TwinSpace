@@ -45,7 +45,8 @@ class DuplicateEngine(
             return@withLock EngineResult.Err("Duplicate blocked", reason, "Run the compatibility check first.")
         }
 
-        recoveryEngine.recoverIfNeeded()
+        val guard = recoveryEngine.ensureSafeToProceed()
+        if (guard is EngineResult.Err) return@withLock guard
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
@@ -58,36 +59,20 @@ class DuplicateEngine(
         val srcDe = if (isSourceActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, srcId)
         val srcExt = if (isSourceActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, srcId)
 
-        val wasEnabledBefore = if (isSourceActive) fs.isPackageEnabled(safePkg) else false
-        if (isSourceActive) {
-            if (wasEnabledBefore) fs.disablePackage(safePkg)
-            fs.forceStopPackage(safePkg)
-        }
-
-        val ceSrcExists = fs.lstat(srcCe).isDir
-        val deSrcExists = fs.lstat(srcDe).isDir
-        val extSrcExists = allowExt && fs.lstat(srcExt).isDir
-
-        // Preflight free space check.
-        val (ceFiles, ceBytes) = if (ceSrcExists) TreeOps.countFilesAndBytes(fs, srcCe, excludeTopLevelCaches = true) else (0 to 0L)
-        val (deFiles, deBytes) = if (deSrcExists) TreeOps.countFilesAndBytes(fs, srcDe, excludeTopLevelCaches = true) else (0 to 0L)
-        val (extFiles, extBytes) = if (extSrcExists) TreeOps.countFilesAndBytes(fs, srcExt, excludeTopLevelCaches = true) else (0 to 0L)
-
-        val totalFiles = ceFiles + deFiles + extFiles
-        val totalBytes = ceBytes + deBytes + extBytes
-        val requiredBytes = (totalBytes * 115L / 100L) + (32L * 1024L * 1024L)
-        val statFs = fs.statFs(paths.ceVault)
-        if (statFs.errno == FileSystem.ERR_OK && statFs.freeBytes < requiredBytes) {
-            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
-            val freeMb = statFs.freeBytes / (1024L * 1024L)
-            val needMb = requiredBytes / (1024L * 1024L)
+        val ceSrcStat = fs.lstat(srcCe)
+        val deSrcStat = fs.lstat(srcDe)
+        val extSrcStat = if (allowExt) fs.lstat(srcExt) else FileSystem.Stat(FileSystem.ERR_ENOENT)
+        if (ceSrcStat.isSymlink || deSrcStat.isSymlink || extSrcStat.isSymlink) {
             return@withLock EngineResult.Err(
-                title = "Not enough storage",
-                detail = "Need about ${needMb} MB free, but only ${freeMb} MB is available.",
-                nextStep = "Free up space and try duplicating again.",
-                errno = FileSystem.ERR_ENOSPC
+                "Unsafe folder link",
+                "Detected a symlink in source account folders.",
+                "Duplicate stopped to protect your data."
             )
         }
+
+        val ceSrcExists = ceSrcStat.isDir
+        val deSrcExists = deSrcStat.isDir
+        val extSrcExists = allowExt && extSrcStat.isDir
 
         val newSlotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
         val cePart = paths.slotCePart(safePkg, newSlotId)
@@ -99,10 +84,12 @@ class DuplicateEngine(
 
         // Never overwrite an existing final directory.
         if (fs.lstat(ceFinal).exists || fs.lstat(deFinal).exists || fs.lstat(extFinal).exists) {
-            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
             return@withLock EngineResult.Err("Destination exists", "Unexpected slot collision.", "Try again.")
         }
 
+        val wasEnabledBefore = if (isSourceActive) fs.isPackageEnabled(safePkg) else false
+
+        // Write WAL BEFORE disabling target package or creating any staging folders.
         val journal = JournalEntry(
             opId = UUID.randomUUID().toString().replace("-", "").take(12),
             operation = JournalOperation.DUPLICATE,
@@ -114,16 +101,57 @@ class DuplicateEngine(
             swapExt = extSrcExists,
             startedAtMs = clockMs()
         )
-        journalStore.write(journal)
+        val jRc = journalStore.write(journal)
+        if (jRc != FileSystem.ERR_OK) {
+            return@withLock EngineResult.Err(
+                "Could not save recovery record",
+                fs.errnoName(jRc),
+                "Duplicate stopped safely. No data was modified.",
+                jRc
+            )
+        }
         crashHook("DUPLICATE_JOURNALED")
 
-        fun cleanupParts() {
+        if (isSourceActive) {
+            if (wasEnabledBefore) fs.disablePackage(safePkg)
+            fs.forceStopPackage(safePkg)
+        }
+
+        fun cleanupPartsAndCheckAllClean(): Boolean {
             if (fs.lstat(cePart).exists) TreeOps.purgeTrashOrPart(fs, cePart, paths)
             if (fs.lstat(dePart).exists) TreeOps.purgeTrashOrPart(fs, dePart, paths)
             if (fs.lstat(extPart).exists) TreeOps.purgeTrashOrPart(fs, extPart, paths)
+            return !fs.lstat(cePart).exists &&
+                !fs.lstat(dePart).exists &&
+                !fs.lstat(extPart).exists &&
+                !fs.lstat(ceFinal).exists &&
+                !fs.lstat(deFinal).exists &&
+                !fs.lstat(extFinal).exists
         }
 
         try {
+            // Preflight free space check (with package stopped if active).
+            val (ceFiles, ceBytes) = if (ceSrcExists) TreeOps.countFilesAndBytes(fs, srcCe, excludeTopLevelCaches = true) else (0 to 0L)
+            val (deFiles, deBytes) = if (deSrcExists) TreeOps.countFilesAndBytes(fs, srcDe, excludeTopLevelCaches = true) else (0 to 0L)
+            val (extFiles, extBytes) = if (extSrcExists) TreeOps.countFilesAndBytes(fs, srcExt, excludeTopLevelCaches = true) else (0 to 0L)
+
+            val totalFiles = ceFiles + deFiles + extFiles
+            val totalBytes = ceBytes + deBytes + extBytes
+            val requiredBytes = (totalBytes * 115L / 100L) + (32L * 1024L * 1024L)
+            val statFs = fs.statFs(paths.ceVault)
+            if (statFs.errno == FileSystem.ERR_OK && statFs.freeBytes < requiredBytes) {
+                if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                val freeMb = statFs.freeBytes / (1024L * 1024L)
+                val needMb = requiredBytes / (1024L * 1024L)
+                return@withLock EngineResult.Err(
+                    title = "Not enough storage",
+                    detail = "Need about ${needMb} MB free, but only ${freeMb} MB is available.",
+                    nextStep = "Free up space and try duplicating again.",
+                    errno = FileSystem.ERR_ENOSPC
+                )
+            }
+
             var copiedFilesBase = 0
             var copiedBytesBase = 0L
 
@@ -176,7 +204,6 @@ class DuplicateEngine(
                 res.getOrThrow()
             }
 
-            // Re-enable source immediately after copy finishes (verification reads parked .part & source).
             onProgress(VaultProgress("Verifying copy…", totalFiles, totalFiles, totalBytes, totalBytes))
             if (ceSrcExists) {
                 val (pf, pb) = TreeOps.countFilesAndBytes(fs, cePart)
@@ -236,21 +263,39 @@ class DuplicateEngine(
                 createdAtMs = now,
                 lastUsedAtMs = now
             )
-            metadataStore.write(meta.copy(slots = meta.slots + newSlot))
-            journalStore.clear()
+            val metaRc = metadataStore.write(meta.copy(slots = meta.slots + newSlot))
+            if (metaRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not save account state",
+                    fs.errnoName(metaRc),
+                    "Run Recovery in Settings → Diagnostics.",
+                    metaRc
+                )
+            }
             if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            val clearRc = journalStore.clear()
+            if (clearRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not clear recovery record",
+                    fs.errnoName(clearRc),
+                    "Duplicate finished; run Recovery in Diagnostics to finish cleanup.",
+                    clearRc
+                )
+            }
             EngineResult.Ok(newSlot)
         } catch (ce: CancellationException) {
-            cleanupParts()
-            journalStore.clear()
-            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            if (cleanupPartsAndCheckAllClean()) {
+                if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+            }
             throw ce
         } catch (sc: SimulatedCrashException) {
             throw sc
         } catch (t: Throwable) {
-            cleanupParts()
-            journalStore.clear()
-            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            if (cleanupPartsAndCheckAllClean()) {
+                if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+            }
             EngineResult.Err(
                 title = "Duplicate failed",
                 detail = t.message ?: "Could not copy account data.",

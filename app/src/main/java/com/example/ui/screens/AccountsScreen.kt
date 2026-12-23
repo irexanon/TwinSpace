@@ -74,10 +74,10 @@ import com.example.ui.components.TwinHeroHeader
 import com.example.ui.theme.Motion
 import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
-import com.example.ui.theme.TwinHaptics
 import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.pressScale
-import com.example.ui.theme.rememberTwinView
+import com.example.ui.theme.rememberReducedMotion
+import com.example.viewmodel.RecoveryNeededUi
 import com.example.viewmodel.SwitchProgressUi
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
@@ -89,6 +89,7 @@ fun AccountsScreen(
     probeGate: ProbeGateState,
     migrationState: MigrationState,
     recoveryBanner: String?,
+    recoveryNeeded: RecoveryNeededUi? = null,
     managedApps: List<ManagedAppRecord>,
     appIcons: Map<String, Bitmap>,
     switchProgress: SwitchProgressUi?,
@@ -100,6 +101,7 @@ fun AccountsScreen(
     onOpenProbe: () -> Unit,
     onOpenMigration: () -> Unit,
     onDismissRecovery: () -> Unit,
+    onCopyDiagnosticReport: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onAddApp: () -> Unit,
     onOpenAppDetail: (ManagedAppRecord) -> Unit,
@@ -188,7 +190,19 @@ fun AccountsScreen(
             }
         }
 
-        if (!recoveryBanner.isNullOrBlank()) {
+        if (recoveryNeeded != null) {
+            item(key = "banner_recovery_needed") {
+                StatusBanner(
+                    title = recoveryNeeded.title,
+                    body = recoveryNeeded.summary,
+                    tone = BannerTone.DANGER,
+                    actionLabel = "Copy report",
+                    onAction = { onCopyDiagnosticReport(recoveryNeeded.diagnosticReport) },
+                    testTag = "banner_recovery_needed",
+                    modifier = Modifier.padding(horizontal = Spacing.md)
+                )
+            }
+        } else if (!recoveryBanner.isNullOrBlank()) {
             item(key = "banner_recovery") {
                 StatusBanner(
                     title = "Recovered cleanly",
@@ -256,7 +270,7 @@ fun AccountsScreen(
                                 text = app.label,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = c.labelPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             val sub = buildString {
@@ -267,7 +281,7 @@ fun AccountsScreen(
                                 text = sub,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (app.isFrozen) c.warning else c.labelSecondary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -333,12 +347,12 @@ fun AccountSlotRow(
     onMore: () -> Unit,
     testTag: String
 ) {
-    val view = rememberTwinView()
+    val reduced = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val c = TwinTheme.colors
     val checkScale by animateFloatAsState(
-        targetValue = if (isActive && showVerifiedPulse) 1.18f else 1f,
-        animationSpec = if (showVerifiedPulse) Motion.emphasisSpring else tween(Motion.FADE_SHORT_MS),
+        targetValue = if (isActive && showVerifiedPulse && !reduced) 1.14f else 1f,
+        animationSpec = if (reduced) tween(0) else if (showVerifiedPulse) Motion.emphasisSpring else tween(Motion.FADE_SHORT_MS),
         label = "verified_check_scale"
     )
     val rowBg by animateColorAsState(
@@ -347,7 +361,7 @@ fun AccountSlotRow(
             isActive -> c.accentContainer.copy(alpha = if (c.isDark) 0.42f else 0.55f)
             else -> Color.Transparent
         },
-        animationSpec = tween(Motion.FADE_MED_MS),
+        animationSpec = if (reduced) tween(0) else tween(Motion.FADE_MED_MS),
         label = "slot_row_bg"
     )
     val sizeText = SizeCacheStore.formatBytes(slot.cachedSizeBytes)
@@ -369,14 +383,8 @@ fun AccountSlotRow(
             .combinedClickable(
                 interactionSource = interaction,
                 indication = androidx.compose.material3.ripple(),
-                onClick = {
-                    TwinHaptics.light(view)
-                    onTap()
-                },
-                onLongClick = {
-                    TwinHaptics.light(view)
-                    onMore()
-                }
+                onClick = onTap,
+                onLongClick = onMore
             )
             .padding(start = Spacing.sm, end = Spacing.xxs, top = Spacing.xs, bottom = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -394,7 +402,7 @@ fun AccountSlotRow(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                 color = c.labelPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             val metaLine = when {
@@ -412,7 +420,7 @@ fun AccountSlotRow(
                     isActive -> c.success
                     else -> c.labelSecondary
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -442,7 +450,7 @@ fun AccountSlotRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = stringResource(R.string.accounts_active),
+                        contentDescription = null,
                         tint = c.accent,
                         modifier = Modifier.size(14.dp)
                     )

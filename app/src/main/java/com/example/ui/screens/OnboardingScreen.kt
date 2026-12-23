@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -242,13 +243,36 @@ fun OnboardingScreen(
                                 )
                                 Spacer(Modifier.height(Spacing.md))
                                 GroupedCard {
-                                    GroupedRow(title = "One account runs at a time", subtitle = stringResource(R.string.limit_one_active))
+                                    GroupedRow(
+                                        title = "One account at a time",
+                                        subtitle = stringResource(R.string.limit_one_active),
+                                        maxSubtitleLines = 8
+                                    )
                                     HairlineDivider()
-                                    GroupedRow(title = "Shared device IDs", subtitle = stringResource(R.string.limit_device_ids))
+                                    GroupedRow(
+                                        title = "Shared device identity",
+                                        subtitle = stringResource(R.string.limit_device_ids),
+                                        maxSubtitleLines = 8
+                                    )
                                     HairlineDivider()
-                                    GroupedRow(title = "Hardware-bound logins", subtitle = stringResource(R.string.limit_keystore))
+                                    GroupedRow(
+                                        title = "Ban and logout risk",
+                                        subtitle = stringResource(R.string.limit_ban_logout),
+                                        titleColor = c.warning,
+                                        maxSubtitleLines = 8
+                                    )
                                     HairlineDivider()
-                                    GroupedRow(title = "System accounts", subtitle = stringResource(R.string.limit_account_manager))
+                                    GroupedRow(
+                                        title = "Hardware-bound logins",
+                                        subtitle = stringResource(R.string.limit_keystore),
+                                        maxSubtitleLines = 8
+                                    )
+                                    HairlineDivider()
+                                    GroupedRow(
+                                        title = "System accounts",
+                                        subtitle = stringResource(R.string.limit_account_manager),
+                                        maxSubtitleLines = 8
+                                    )
                                 }
                             }
                             else -> {
@@ -279,7 +303,12 @@ fun OnboardingScreen(
                                 testTag = "onboard_root_button"
                             )
                             if (!rootGranted) {
-                                TextButton(onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(
+                                    onClick = { step = 1 },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = Spacing.touchMin)
+                                ) {
                                     Text(stringResource(R.string.onboard_skip_for_now), color = c.labelSecondary)
                                 }
                             }
@@ -290,7 +319,12 @@ fun OnboardingScreen(
                                 onClick = { if (probeGate.canMutateAccounts) step = 2 else onOpenProbe() },
                                 testTag = "onboard_probe_button"
                             )
-                            TextButton(onClick = { step = 2 }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(
+                                onClick = { step = 2 },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = Spacing.touchMin)
+                            ) {
                                 Text(
                                     if (probeGate.canMutateAccounts) "Next" else stringResource(R.string.onboard_skip_for_now),
                                     color = c.labelSecondary
@@ -310,7 +344,12 @@ fun OnboardingScreen(
                                 onClick = { onFinish(true) },
                                 testTag = "onboard_finish_add_app"
                             )
-                            TextButton(onClick = { onFinish(false) }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(
+                                onClick = { onFinish(false) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = Spacing.touchMin)
+                            ) {
                                 Text("Go to Accounts", color = c.labelSecondary)
                             }
                         }

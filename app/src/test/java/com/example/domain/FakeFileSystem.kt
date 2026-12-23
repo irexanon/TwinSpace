@@ -44,6 +44,7 @@ class FakeFileSystem : FileSystem {
     var mutationCount: Int = 0
     var crashAfterMutation: Int? = null
     var lastMutationOp: String = ""
+    val unreadablePaths = mutableSetOf<String>()
 
     fun resetMutationCounter() {
         mutationCount = 0
@@ -284,6 +285,7 @@ class FakeFileSystem : FileSystem {
     }
 
     override fun readFileNoFollow(path: String, maxBytes: Int): ByteArray? {
+        if (path in unreadablePaths) return null
         val f = resolveNoFollow(path) as? Node.RegFile ?: return null
         return f.content.copyOf(minOf(f.content.size, maxBytes))
     }
@@ -309,6 +311,7 @@ class FakeFileSystem : FileSystem {
     }
 
     override fun readFileChunkNoFollow(path: String, offset: Long, maxBytes: Int): ByteArray? {
+        if (path in unreadablePaths) return null
         val f = resolveNoFollow(path) as? Node.RegFile ?: return null
         if (offset >= f.content.size) return ByteArray(0)
         val end = minOf(f.content.size.toLong(), offset + maxBytes).toInt()

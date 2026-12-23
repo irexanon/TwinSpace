@@ -63,28 +63,28 @@ data class TwinSpaceVisuals(
     val headerBrush: Brush,
     val headerStart: Color,
     val headerEnd: Color,
-    val backdropStyle: BackdropStyle = BackdropStyle.AURORA,
-    val glassCards: Boolean = true,
+    val backdropStyle: BackdropStyle = BackdropStyle.NONE,
+    val glassCards: Boolean = false,
     val cardOutlines: Boolean = true,
     val floatingHeader: Boolean = false,
-    val presetId: String = "twinn"
+    val presetId: String = "clean"
 )
 
 val LightTwinSpaceColors = TwinSpaceColors(
     isDark = false,
-    background = LightBackground,
-    surface = LightSurface,
-    surfaceSecondary = LightSurfaceSecondary,
-    separator = LightSeparator,
-    labelPrimary = LightLabelPrimary,
-    labelSecondary = LightLabelSecondary,
-    labelTertiary = LightLabelTertiary,
-    accent = Color(0xFF5B30E0),
-    accentContainer = Color(0xFFE9E0FF),
-    onAccentContainer = Color(0xFF281270),
-    secondary = Color(0xFF007A5E),
-    secondaryContainer = Color(0xFFD6F7EE),
-    tertiary = Color(0xFFC22563),
+    background = Color(0xFFF4F6F9),
+    surface = Color(0xFFFFFFFF),
+    surfaceSecondary = Color(0xFFE9EDF3),
+    separator = Color(0xFFD0D7E2),
+    labelPrimary = Color(0xFF11141A),
+    labelSecondary = Color(0xFF4B5563),
+    labelTertiary = Color(0xFF6B7280),
+    accent = Color(0xFF1D4ED8),
+    accentContainer = Color(0xFFE0ECFF),
+    onAccentContainer = Color(0xFF0F2D6B),
+    secondary = Color(0xFF1D4ED8),
+    secondaryContainer = Color(0xFFE0ECFF),
+    tertiary = Color(0xFF2563EB),
     success = LightSuccess,
     successContainer = LightSuccessContainer,
     warning = LightWarning,
@@ -95,19 +95,19 @@ val LightTwinSpaceColors = TwinSpaceColors(
 
 val DarkTwinSpaceColors = TwinSpaceColors(
     isDark = true,
-    background = Color(0xFF0E0C18),
-    surface = Color(0xFF1A162D),
-    surfaceSecondary = Color(0xFF272242),
-    separator = Color(0xFF393259),
-    labelPrimary = Color(0xFFECE8F7),
-    labelSecondary = Color(0xFFB4AECB),
-    labelTertiary = Color(0xFF8C86A8),
-    accent = Color(0xFFB9A3FF),
-    accentContainer = Color(0xFF2E225B),
-    onAccentContainer = Color(0xFFECE5FF),
-    secondary = Color(0xFF2EE6B6),
-    secondaryContainer = Color(0xFF123A33),
-    tertiary = Color(0xFFFFB0CB),
+    background = Color(0xFF0E1116),
+    surface = Color(0xFF171B22),
+    surfaceSecondary = Color(0xFF222833),
+    separator = Color(0xFF313948),
+    labelPrimary = Color(0xFFF1F3F7),
+    labelSecondary = Color(0xFFB4BDCB),
+    labelTertiary = Color(0xFF8892A4),
+    accent = Color(0xFF60A5FA),
+    accentContainer = Color(0xFF172C4D),
+    onAccentContainer = Color(0xFFDCEBFF),
+    secondary = Color(0xFF60A5FA),
+    secondaryContainer = Color(0xFF172C4D),
+    tertiary = Color(0xFF93C5FD),
     success = DarkSuccess,
     successContainer = DarkSuccessContainer,
     warning = DarkWarning,
@@ -117,10 +117,10 @@ val DarkTwinSpaceColors = TwinSpaceColors(
 )
 
 val DefaultTwinSpaceVisuals = TwinSpaceVisuals(
-    headerBrush = Brush.linearGradient(listOf(Color(0xFF241663), Color(0xFF7C4DFF))),
-    headerStart = Color(0xFF241663),
-    headerEnd = Color(0xFF7C4DFF)
+    headerBrush = Brush.linearGradient(listOf(Color(0xFF162544), Color(0xFF1D4ED8))),
+    headerStart = Color(0xFF162544),
+    headerEnd = Color(0xFF1D4ED8)
 )
 
-val LocalTwinSpaceColors = staticCompositionLocalOf { DarkTwinSpaceColors }
+val LocalTwinSpaceColors = staticCompositionLocalOf { LightTwinSpaceColors }
 val LocalTwinSpaceVisuals = staticCompositionLocalOf { DefaultTwinSpaceVisuals }

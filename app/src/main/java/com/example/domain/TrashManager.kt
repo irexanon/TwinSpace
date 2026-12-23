@@ -20,6 +20,20 @@ class TrashManager(
         return "trash_${nowMs}_$suffix"
     }
 
+    /**
+     * Derives a deterministic valid trash ID from [baseTrashId] + [discriminator]
+     * so crash recovery can locate and verify partial multi-slot trash moves.
+     */
+    fun deterministicTrashId(baseTrashId: String, discriminator: String): String {
+        val parts = baseTrashId.split('_')
+        val ts = parts.getOrNull(1)?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: "0"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$baseTrashId:$discriminator".toByteArray(Charsets.UTF_8))
+            .take(4)
+            .joinToString("") { "%02x".format(it) }
+        return "trash_${ts}_$digest"
+    }
+
     fun moveDirToTrash(
         srcPath: String,
         trashScope: String, // "ce", "de", "ext"

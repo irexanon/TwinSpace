@@ -83,7 +83,12 @@ fun BackupsScreen(
                 GroupedCard {
                     GroupedRow(
                         title = "Restore from encrypted file",
-                        subtitle = "Always creates a new account — never overwrites your current login",
+                        subtitle = if (canMutate) {
+                            "Always creates a new account — never overwrites your current login"
+                        } else {
+                            "Requires compatibility check before restoring"
+                        },
+                        titleColor = if (canMutate) c.labelPrimary else c.labelTertiary,
                         leading = {
                             Icon(
                                 Icons.Rounded.FileOpen,
@@ -92,7 +97,7 @@ fun BackupsScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                         },
-                        showChevron = true,
+                        showChevron = canMutate,
                         onClick = if (canMutate) onImportBackup else null,
                         testTag = "backups_restore_button"
                     )

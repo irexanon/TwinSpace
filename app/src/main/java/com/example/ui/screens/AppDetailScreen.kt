@@ -39,10 +39,12 @@ import com.example.R
 import com.example.domain.AccountSlot
 import com.example.domain.ManagedAppRecord
 import com.example.ui.components.AppIconView
+import com.example.ui.components.BannerTone
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusBanner
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
 import com.example.viewmodel.SwitchProgressUi
@@ -62,7 +64,9 @@ fun AppDetailScreen(
     onSwitchAccount: (AccountSlot) -> Unit,
     onAccountActions: (AccountSlot) -> Unit,
     onOpenAdvancedControls: () -> Unit,
-    onRemoveApp: () -> Unit
+    onRemoveApp: () -> Unit,
+    probeBlockReason: String? = null,
+    onOpenProbe: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val c = TwinTheme.colors
@@ -108,7 +112,7 @@ fun AppDetailScreen(
                         text = app.label,
                         style = MaterialTheme.typography.headlineSmall,
                         color = c.labelPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -117,6 +121,19 @@ fun AppDetailScreen(
                         color = c.labelSecondary
                     )
                 }
+            }
+        }
+
+        if (!canMutate && !probeBlockReason.isNullOrBlank()) {
+            item(key = "probe_warn") {
+                StatusBanner(
+                    title = stringResource(R.string.banner_probe_blocked_title),
+                    body = probeBlockReason,
+                    tone = BannerTone.WARNING,
+                    actionLabel = stringResource(R.string.banner_probe_action),
+                    onAction = onOpenProbe,
+                    modifier = Modifier.padding(horizontal = Spacing.md)
+                )
             }
         }
 
@@ -180,9 +197,20 @@ fun AppDetailScreen(
                     HairlineDivider(startIndent = 54.dp)
                     GroupedRow(
                         title = stringResource(R.string.action_remove_app),
-                        subtitle = "Choose which account stays active; others go to Trash",
-                        titleColor = c.danger,
-                        leading = { Icon(Icons.Rounded.DeleteSweep, null, tint = c.danger, modifier = Modifier.size(22.dp)) },
+                        subtitle = if (canMutate) {
+                            "Choose which account stays active; others go to Trash"
+                        } else {
+                            "Requires compatibility check"
+                        },
+                        titleColor = if (canMutate) c.danger else c.labelTertiary,
+                        leading = {
+                            Icon(
+                                Icons.Rounded.DeleteSweep,
+                                null,
+                                tint = if (canMutate) c.danger else c.labelTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
                         onClick = if (canMutate) onRemoveApp else null,
                         testTag = "detail_remove_app"
                     )

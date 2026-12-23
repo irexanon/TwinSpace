@@ -89,7 +89,8 @@ class MigrationEngine(
             return@withLock EngineResult.Err("Migration blocked", reason, "Run the compatibility check first.")
         }
 
-        recoveryEngine.recoverIfNeeded()
+        val guard = recoveryEngine.ensureSafeToProceed()
+        if (guard is EngineResult.Err) return@withLock guard
 
         if (!detectLegacyVault()) {
             return@withLock EngineResult.Err(
@@ -146,7 +147,7 @@ class MigrationEngine(
                 val legacyDe = "$legacySlotDir/de"
                 val legacyExt = "$legacySlotDir/ext"
 
-                journalStore.write(
+                val migJournalRc = journalStore.write(
                     JournalEntry(
                         opId = UUID.randomUUID().toString().replace("-", "").take(12),
                         operation = JournalOperation.MIGRATE,
@@ -154,9 +155,18 @@ class MigrationEngine(
                         toSlotId = slotId,
                         phase = "COPYING",
                         wasEnabledBefore = false,
+                        swapExt = gate.canIsolateExternal && fs.lstat(legacyExt).isDir,
                         startedAtMs = clockMs()
                     )
                 )
+                if (migJournalRc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err(
+                        "Could not save recovery record",
+                        fs.errnoName(migJournalRc),
+                        "Migration paused safely. Old vault is untouched.",
+                        migJournalRc
+                    )
+                }
 
                 var verifiedFiles = 0
                 var verifiedBytes = 0L
@@ -226,7 +236,15 @@ class MigrationEngine(
                         }
                     }
 
-                    journalStore.clear()
+                    val clearRc = journalStore.clear()
+                    if (clearRc != FileSystem.ERR_OK) {
+                        return@withLock EngineResult.Err(
+                            "Could not clear recovery record",
+                            fs.errnoName(clearRc),
+                            "Run Recovery in Settings → Diagnostics before resuming migration.",
+                            clearRc
+                        )
+                    }
                     val doneItem = MigrationItemState(pkg, slotId, slotName, true, verifiedFiles, verifiedBytes, verifiedHash)
                     items.removeAll { it.packageName == pkg && it.slotId == slotId }
                     items += doneItem
@@ -235,9 +253,15 @@ class MigrationEngine(
                 } catch (sc: SimulatedCrashException) {
                     throw sc
                 } catch (t: Throwable) {
-                    listOf(paths.slotCePart(pkg, slotId), paths.slotDePart(pkg, slotId), paths.slotExtPart(pkg, slotId))
-                        .forEach { if (fs.lstat(it).exists) TreeOps.purgeTrashOrPart(fs, it, paths) }
-                    journalStore.clear()
+                    val partPaths = listOf(
+                        paths.slotCePart(pkg, slotId),
+                        paths.slotDePart(pkg, slotId),
+                        paths.slotExtPart(pkg, slotId)
+                    )
+                    partPaths.forEach { if (fs.lstat(it).exists) TreeOps.purgeTrashOrPart(fs, it, paths) }
+                    if (partPaths.none { fs.lstat(it).exists }) {
+                        journalStore.clear()
+                    }
                     val errState = MigrationState(
                         inProgress = false,
                         completed = false,
@@ -282,7 +306,7 @@ class MigrationEngine(
                 )
             }
             if (slots.isNotEmpty()) {
-                metadataStore.write(
+                val metaRc = metadataStore.write(
                     AppMetadata(
                         packageName = pkg,
                         activeSlotId = activeId,
@@ -290,6 +314,14 @@ class MigrationEngine(
                         slots = slots
                     )
                 )
+                if (metaRc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err(
+                        "Could not save migrated metadata",
+                        fs.errnoName(metaRc),
+                        "Old vault is untouched. Retry migration after checking storage.",
+                        metaRc
+                    )
+                }
             }
         }
         crashHook("MIGRATE_META_WRITTEN")

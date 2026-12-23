@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -120,7 +121,9 @@ fun ProbeScreen(
                             cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Probe Report", copyableText))
                             onCopiedReport()
                         },
-                        modifier = Modifier.testTag("probe_copy_report")
+                        modifier = Modifier
+                            .heightIn(min = Spacing.touchMin)
+                            .testTag("probe_copy_report")
                     ) {
                         Icon(Icons.Rounded.ContentCopy, null, tint = c.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
@@ -185,26 +188,37 @@ fun ProbeScreen(
                         ) {
                             OutlinedButton(
                                 onClick = onPrepareReboot,
-                                modifier = Modifier.weight(1f).testTag("probe_prepare_reboot")
+                                enabled = !isProbing,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = Spacing.touchMin)
+                                    .testTag("probe_prepare_reboot")
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Prepare")
+                                Text("Prepare", maxLines = 2)
                             }
                             OutlinedButton(
                                 onClick = onVerifyReboot,
-                                enabled = rebootState != null,
-                                modifier = Modifier.weight(1f).testTag("probe_verify_reboot")
+                                enabled = !isProbing && rebootState != null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = Spacing.touchMin)
+                                    .testTag("probe_verify_reboot")
                             ) {
                                 Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Verify")
+                                Text("Verify", maxLines = 2)
                             }
                         }
                         if (rebootState != null) {
                             TextButton(
                                 onClick = onCleanupReboot,
-                                colors = ButtonDefaults.textButtonColors(contentColor = c.labelSecondary)
+                                enabled = !isProbing,
+                                colors = ButtonDefaults.textButtonColors(contentColor = c.labelSecondary),
+                                modifier = Modifier
+                                    .heightIn(min = Spacing.touchMin)
+                                    .testTag("probe_cleanup_reboot")
                             ) {
                                 Text("Clean up test files")
                             }

@@ -24,10 +24,11 @@
     <string name="onboard_skip_for_now">Skip for now</string>
 
     <!-- Honest limits -->
-    <string name="limit_one_active">Only one account per app runs at a time. Parked accounts do not receive notifications.</string>
-    <string name="limit_device_ids">Device identifiers are shared across accounts, so services may still link or restrict accounts.</string>
-    <string name="limit_keystore">Apps that bind logins to hardware keys may sign out after switching.</string>
-    <string name="limit_account_manager">System-level Google or phone accounts are not swapped.</string>
+    <string name="limit_one_active">Only one account per app runs at a time. Parked accounts stay inactive and cannot receive notifications or background updates.</string>
+    <string name="limit_device_ids">Device identity is shared across accounts (Android ID, hardware identifiers, and system accounts). Services can still tell accounts are on the same phone.</string>
+    <string name="limit_ban_logout">Apps with anti-cheat, banking/integrity checks, or server-side session checks may sign you out or suspend/ban your account. Use at your own risk.</string>
+    <string name="limit_keystore">Apps that bind logins to Android Keystore hardware keys may require signing in again after switching.</string>
+    <string name="limit_account_manager">System-level Google or phone accounts in Android Settings are not swapped.</string>
 
     <!-- Warnings / banners -->
     <string name="banner_legacy_pkg_title">Older TwinSpace build detected</string>

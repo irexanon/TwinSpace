@@ -4,8 +4,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -38,6 +41,8 @@ fun PasswordSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
+    val pwTooShort = pw.isNotEmpty() && pw.length < 6
+    val confirmMismatch = requireConfirm && confirm.isNotEmpty() && confirm != pw
     val valid = pw.length >= 6 && (!requireConfirm || pw == confirm)
     val c = TwinTheme.colors
 
@@ -49,6 +54,7 @@ fun PasswordSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.md)
                 .padding(bottom = Spacing.xl)
         ) {
@@ -63,6 +69,8 @@ fun PasswordSheet(
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 singleLine = true,
+                isError = pwTooShort,
+                supportingText = if (pwTooShort) ({ Text("Enter at least 6 characters") }) else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("backup_password_input")
@@ -76,7 +84,8 @@ fun PasswordSheet(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
-                    isError = confirm.isNotEmpty() && confirm != pw,
+                    isError = confirmMismatch,
+                    supportingText = if (confirmMismatch) ({ Text("Passwords do not match") }) else null,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -92,6 +101,15 @@ fun PasswordSheet(
                 },
                 testTag = "backup_password_submit"
             )
+            Spacer(Modifier.height(Spacing.xs))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Spacing.touchMin)
+            ) {
+                Text("Cancel", color = c.labelSecondary)
+            }
         }
     }
 }
@@ -117,6 +135,7 @@ fun ConfirmSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.md)
                 .padding(bottom = Spacing.xl)
         ) {
@@ -136,7 +155,9 @@ fun ConfirmSheet(
             Spacer(Modifier.height(Spacing.xs))
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Spacing.touchMin)
             ) {
                 Text("Cancel", color = c.labelSecondary)
             }
