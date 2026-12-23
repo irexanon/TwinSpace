@@ -58,6 +58,18 @@ object NativeFs {
     external fun nativeSymlink(target: String, linkPath: String): Int
     external fun nativeIsProcessRunningForUid(uid: Int): Boolean
     external fun nativeFsyncFile(path: String): Int
+    external fun nativeBindMountNamespaces(
+        src: String,
+        tgt: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int
+    external fun nativeUnmountNamespaces(
+        tgt: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int
+    external fun nativeStatInZygote(path: String): LongArray
 
     fun fsTypeName(fType: Long): String = when (fType and 0xFFFFFFFFL) {
         0xEF53L -> "ext2/ext3/ext4"

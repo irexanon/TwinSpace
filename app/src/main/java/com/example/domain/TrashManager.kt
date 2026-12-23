@@ -36,7 +36,7 @@ class TrashManager(
 
     fun moveDirToTrash(
         srcPath: String,
-        trashScope: String, // "ce", "de", "ext"
+        trashScope: String, // "ce", "de", "ext", "bind_slot", "bind_app"
         trashId: String,
         subName: String
     ): Int {
@@ -47,6 +47,7 @@ class TrashManager(
             "ce" -> paths.trashDirCe(trashId)
             "de" -> paths.trashDirDe(trashId)
             "ext" -> paths.trashDirExt(trashId)
+            "bind_slot", "bind_app" -> paths.bindTrashDir(trashId)
             else -> return FileSystem.ERR_EINVAL
         }
         val mkRc = fs.mkdirsNoFollow(root, 0b111_000_000)
@@ -68,7 +69,8 @@ class TrashManager(
     }
 
     fun writeTrashManifest(item: TrashItem): Int {
-        val dir = paths.trashDirCe(item.trashId)
+        val dir = if (item.isBindVault) paths.bindTrashDir(item.trashId) else paths.trashDirCe(item.trashId)
+        val manifestPath = if (item.isBindVault) paths.bindTrashManifest(item.trashId) else paths.trashManifest(item.trashId)
         val mkRc = fs.mkdirsNoFollow(dir, 0b111_000_000)
         if (mkRc != FileSystem.ERR_OK) return mkRc
         val map = linkedMapOf<String, Any?>(
@@ -82,38 +84,47 @@ class TrashManager(
             "hasExt" to item.hasExt,
             "sizeBytes" to item.sizeBytes,
             "createdAtMs" to item.createdAtMs,
-            "expiresAtMs" to item.expiresAtMs
+            "expiresAtMs" to item.expiresAtMs,
+            "isBindVault" to item.isBindVault
         )
         return fs.writeFileAtomic(
-            paths.trashManifest(item.trashId),
+            manifestPath,
             SimpleJson.stringify(map).toByteArray(Charsets.UTF_8),
             0b110_000_000
         )
     }
 
     fun listItems(): List<TrashItem> {
-        val entries = fs.listDir(paths.trashRootCe()) ?: return emptyList()
-        return entries.mapNotNull { entry ->
-            if (entry.kind != FileSystem.EntryKind.DIR) return@mapNotNull null
-            if (!runCatching { Validators.validateTrashId(entry.name) }.isSuccess) return@mapNotNull null
-            readManifest(entry.name)
-        }.sortedByDescending { it.createdAtMs }
+        val ceIds = fs.listDir(paths.trashRootCe())
+            ?.filter { it.kind == FileSystem.EntryKind.DIR && runCatching { Validators.validateTrashId(it.name) }.isSuccess }
+            ?.map { it.name } ?: emptyList()
+        val bindIds = fs.listDir(paths.bindTrashRoot())
+            ?.filter { it.kind == FileSystem.EntryKind.DIR && runCatching { Validators.validateTrashId(it.name) }.isSuccess }
+            ?.map { it.name } ?: emptyList()
+        return (ceIds + bindIds).distinct()
+            .mapNotNull { readManifest(it) }
+            .sortedByDescending { it.createdAtMs }
     }
 
     fun readManifest(trashId: String): TrashItem? {
         val safeId = runCatching { Validators.validateTrashId(trashId) }.getOrNull() ?: return null
-        val raw = fs.readFileNoFollow(paths.trashManifest(safeId), maxBytes = 64 * 1024) ?: return null
+        val raw = fs.readFileNoFollow(paths.bindTrashManifest(safeId), maxBytes = 64 * 1024)
+            ?: fs.readFileNoFollow(paths.trashManifest(safeId), maxBytes = 64 * 1024)
+            ?: return null
         val obj = SimpleJson.parseObject(raw.decodeToString()) ?: return null
         return runCatching {
             val ceDir = paths.trashDirCe(safeId)
             val deDir = paths.trashDirDe(safeId)
             val extDir = paths.trashDirExt(safeId)
+            val bindDir = paths.bindTrashDir(safeId)
             val savedSize = obj.optLong("sizeBytes", -1L)
             val actualSize = if (savedSize >= 0L) savedSize else {
                 TreeOps.computeDirSize(fs, ceDir) +
                     TreeOps.computeDirSize(fs, deDir) +
-                    TreeOps.computeDirSize(fs, extDir)
+                    TreeOps.computeDirSize(fs, extDir) +
+                    TreeOps.computeDirSize(fs, bindDir)
             }
+            val inferredBind = fs.lstat(paths.bindTrashManifest(safeId)).exists
             TrashItem(
                 trashId = safeId,
                 origin = TrashOrigin.valueOf(obj.optString("origin", TrashOrigin.DELETED_ACCOUNT.name)),
@@ -125,7 +136,8 @@ class TrashManager(
                 hasExt = obj.optBoolean("hasExt", false),
                 sizeBytes = actualSize,
                 createdAtMs = obj.optLong("createdAtMs", 0L),
-                expiresAtMs = obj.optLong("expiresAtMs", 0L)
+                expiresAtMs = obj.optLong("expiresAtMs", 0L),
+                isBindVault = obj.optBoolean("isBindVault", inferredBind)
             )
         }.getOrNull()
     }
@@ -140,6 +152,7 @@ class TrashManager(
         val ce = paths.trashDirCe(safeId)
         val de = paths.trashDirDe(safeId)
         val ext = paths.trashDirExt(safeId)
+        val bind = paths.bindTrashDir(safeId)
         var err = FileSystem.ERR_OK
         if (fs.lstat(ce).exists) {
             val rc = TreeOps.purgeTrashOrPart(fs, ce, paths)
@@ -151,6 +164,10 @@ class TrashManager(
         }
         if (fs.lstat(ext).exists) {
             val rc = TreeOps.purgeTrashOrPart(fs, ext, paths)
+            if (rc != FileSystem.ERR_OK) err = rc
+        }
+        if (fs.lstat(bind).exists) {
+            val rc = TreeOps.purgeTrashOrPart(fs, bind, paths)
             if (rc != FileSystem.ERR_OK) err = rc
         }
         return err
@@ -190,6 +207,56 @@ class TrashManager(
                 detail = "Cannot undo because $safePkg was removed from TwinSpace.",
                 nextStep = "Add the app back first if you want to keep using it."
             )
+
+        if (item.isBindVault && meta.switchMode == SwitchEngineMode.BIND_MOUNT && safeSlot != "main") {
+            val trashSlotRoot = "${paths.bindTrashDir(item.trashId)}/slot"
+            val dstSlotRoot = paths.bindSlotRoot(safePkg, safeSlot)
+            val dstCe = paths.bindSlotCe(safePkg, safeSlot)
+            val dstDe = paths.bindSlotDe(safePkg, safeSlot)
+            val dstExt = paths.bindSlotExt(safePkg, safeSlot)
+            if (fs.lstat(trashSlotRoot).exists && fs.lstat(dstSlotRoot).exists) {
+                return EngineResult.Err(
+                    title = "Destination already exists",
+                    detail = "A folder already exists for ${item.displayName}.",
+                    nextStep = "TwinSpace never overwrites existing account data."
+                )
+            }
+            if (fs.lstat(trashSlotRoot).exists) {
+                metadataStore.ensureBindTraversalDirs(safePkg)
+                val rc = moveNoReplace(trashSlotRoot, dstSlotRoot)
+                if (rc != FileSystem.ERR_OK) {
+                    return EngineResult.Err("Restore failed", fs.errnoName(rc), "Data remains safely in Trash.", rc)
+                }
+                fs.chmodNoFollow(dstSlotRoot, 0b111_001_001)
+                fs.fsyncDir(paths.bindSlotsDir(safePkg))
+            }
+            val now = System.currentTimeMillis()
+            val restoredSlot = meta.slots.firstOrNull { it.id == safeSlot }?.copy(
+                ceInode = fs.lstat(dstCe).toInode(),
+                deInode = fs.lstat(dstDe).toInode(),
+                extInode = fs.lstat(dstExt).toInode(),
+                lastUsedAtMs = now
+            ) ?: AccountSlot(
+                id = safeSlot,
+                name = item.displayName,
+                colorKey = AccountColor.BLUE.key,
+                isActive = false,
+                includeExternal = item.hasExt,
+                ceInode = fs.lstat(dstCe).toInode(),
+                deInode = fs.lstat(dstDe).toInode(),
+                extInode = fs.lstat(dstExt).toInode(),
+                createdAtMs = item.createdAtMs,
+                lastUsedAtMs = now
+            )
+            val updatedSlots = if (meta.slots.any { it.id == safeSlot }) {
+                meta.slots.map { if (it.id == safeSlot) restoredSlot else it }
+            } else {
+                meta.slots + restoredSlot
+            }
+            metadataStore.write(meta.copy(slots = updatedSlots))
+            deleteForever(item.trashId)
+            return EngineResult.Ok(restoredSlot)
+        }
 
         val trashCeData = "${paths.trashDirCe(item.trashId)}/data"
         val trashDeData = "${paths.trashDirDe(item.trashId)}/data"

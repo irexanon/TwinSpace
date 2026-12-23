@@ -123,6 +123,9 @@ class RecoveryEngine(
     )
 
     private fun recoverSwitch(entry: JournalEntry): RecoveryReport {
+        if (entry.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            return recoverBindMountSwitch(entry)
+        }
         val pkg = Validators.validatePackageName(entry.packageName)
         val fromId = Validators.validateSlotId(entry.fromSlotId)
         val toId = Validators.validateSlotId(entry.toSlotId)
@@ -350,6 +353,68 @@ class RecoveryEngine(
             didRecover = true,
             summary = "Rolled back interrupted switch for $pkg safely"
         )
+    }
+
+    private fun recoverBindMountSwitch(entry: JournalEntry): RecoveryReport {
+        val pkg = entry.packageName.takeIf { Validators.isValidPackageName(it) }
+            ?: return pauseReport(entry.packageName, "Invalid package name in BIND_MOUNT SWITCH journal.")
+        val toId = entry.toSlotId.takeIf { Validators.isValidSlotId(it) }
+            ?: return pauseReport(pkg, "Invalid target slot ID in BIND_MOUNT SWITCH journal.")
+        val meta = metadataStore.readOrRebuild(pkg)
+            ?: return pauseReport(pkg, "Vault metadata missing for $pkg during bind-mount recovery.")
+
+        if (entry.phase == "LOCKING") {
+            return clearAndReport(entry, "Recovered interrupted bind-mount lock for $pkg")
+        }
+
+        val liveCe = paths.liveCe(pkg)
+        val liveDe = paths.liveDe(pkg)
+        val liveExt = paths.liveExt(pkg)
+
+        if (meta.activeSlotId == toId && toId != "main") {
+            val toCeIno = fs.lstat(paths.bindSlotCe(pkg, toId)).toInode()
+            val toDeIno = fs.lstat(paths.bindSlotDe(pkg, toId)).toInode()
+            val zygCe = fs.statInZygote(liveCe).toInode()
+            val zygDe = fs.statInZygote(liveDe).toInode()
+            if (toCeIno != null && toDeIno != null && zygCe == toCeIno && zygDe == toDeIno) {
+                return clearAndReport(entry, "Verified completed bind-mount switch for $pkg")
+            }
+        }
+
+        fs.forceStopPackage(pkg)
+        fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
+        fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+        val unCe = fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+        if (unCe != FileSystem.ERR_OK) {
+            return pauseReport(pkg, "Could not unmount bind mount during recovery (${fs.errnoName(unCe)}).")
+        }
+
+        val expectedCeIno = fs.lstat(liveCe).toInode()
+        val expectedDeIno = fs.lstat(liveDe).toInode()
+        val zygCeAfter = fs.statInZygote(liveCe).toInode()
+        val zygDeAfter = fs.statInZygote(liveDe).toInode()
+        val stillMountedSecondary = meta.slots.any { slot ->
+            slot.id != "main" && (
+                fs.lstat(paths.bindSlotCe(pkg, slot.id)).toInode() == zygCeAfter ||
+                    fs.lstat(paths.bindSlotDe(pkg, slot.id)).toInode() == zygDeAfter
+                )
+        }
+        if (expectedCeIno == null || expectedDeIno == null ||
+            zygCeAfter != expectedCeIno || zygDeAfter != expectedDeIno ||
+            stillMountedSecondary
+        ) {
+            return pauseReport(pkg, "Zygote namespace did not revert cleanly to Main after unmount.")
+        }
+
+        val syncedMeta = meta.copy(
+            activeSlotId = "main",
+            slots = meta.slots.map { it.copy(isActive = it.id == "main") }
+        )
+        val metaRc = metadataStore.write(syncedMeta)
+        if (metaRc != FileSystem.ERR_OK) {
+            return pauseReport(pkg, "Could not save Main state to metadata (${fs.errnoName(metaRc)}).")
+        }
+        return clearAndReport(entry, "Restored $pkg safely to Main account")
     }
 
     private fun classifyScope(s: ScopeSpec): ScopeState {
@@ -614,6 +679,102 @@ class RecoveryEngine(
         val slot = meta.slots.firstOrNull { it.id == slotId }
             ?: return pauseReport(pkg, "Account slot '$slotId' missing from metadata during RESET recovery.")
 
+        if (entry.switchMode == SwitchEngineMode.BIND_MOUNT && slotId != "main") {
+            val wasMounted = entry.phase == "RESET_ACTIVE"
+            val liveCe = paths.liveCe(pkg)
+            val liveDe = paths.liveDe(pkg)
+            val liveExt = paths.liveExt(pkg)
+            if (wasMounted) {
+                fs.forceStopPackage(pkg)
+                fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
+                fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+                val unCe = fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+                if (unCe != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not unmount active slot during RESET recovery (${fs.errnoName(unCe)}).")
+                }
+            }
+            val slotRoot = paths.bindSlotRoot(pkg, slotId)
+            val trashSlot = "${paths.bindTrashDir(trashId)}/slot"
+            val srcSt = fs.lstat(slotRoot)
+            val trashSt = fs.lstat(trashSlot)
+            if (srcSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in bind-vault slot during RESET recovery.")
+            }
+            if ((srcSt.exists && !srcSt.isDir) || (trashSt.exists && !trashSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in bind-vault slot during RESET recovery.")
+            }
+            val origIno = entry.liveCeInodeBefore
+            if (origIno != null) {
+                val atSrc = srcSt.isDir && srcSt.toInode() == origIno
+                val atTrash = trashSt.isDir && trashSt.toInode() == origIno
+                when {
+                    atSrc && !trashSt.exists -> {
+                        val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", trashId, "slot")
+                        if (rc != FileSystem.ERR_OK) {
+                            return pauseReport(pkg, "Could not move slot to Trash (${fs.errnoName(rc)}).")
+                        }
+                    }
+                    atTrash && !srcSt.exists -> Unit
+                    else -> return pauseReport(pkg, "Unexpected bind-vault folder layout during RESET recovery (expected inode $origIno).")
+                }
+            } else if (srcSt.exists || trashSt.exists) {
+                return pauseReport(pkg, "Unexpected bind-vault folder during RESET recovery.")
+            }
+            val trashSlotAfter = fs.lstat(trashSlot)
+            if (trashSlotAfter.isDir && !fs.lstat(paths.bindTrashManifest(trashId)).isFile) {
+                val now = System.currentTimeMillis()
+                val mRc = trashManager.writeTrashManifest(
+                    TrashItem(
+                        trashId = trashId,
+                        origin = TrashOrigin.RESET_DATA,
+                        packageName = pkg,
+                        slotId = slotId,
+                        displayName = "${slot.name} (reset)",
+                        hasCe = fs.lstat("$trashSlot/ce").isDir,
+                        hasDe = fs.lstat("$trashSlot/de").isDir,
+                        hasExt = fs.lstat("$trashSlot/ext").isDir,
+                        sizeBytes = TreeOps.computeDirSize(fs, paths.bindTrashDir(trashId)),
+                        createdAtMs = now,
+                        expiresAtMs = now + TrashManager.RETENTION_MS,
+                        isBindVault = true
+                    )
+                )
+                if (mRc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not write bind Trash manifest (${fs.errnoName(mRc)}) during RESET recovery.")
+                }
+            }
+            if (fs.lstat(slotRoot).exists) {
+                return pauseReport(pkg, "Verification failed: bind slot folder still exists after RESET recovery.")
+            }
+            if (origIno != null && (!trashSlotAfter.isDir || trashSlotAfter.toInode() != origIno || !fs.lstat(paths.bindTrashManifest(trashId)).isFile)) {
+                return pauseReport(pkg, "Verification failed: bind slot data or Trash manifest missing after RESET.")
+            }
+            if (wasMounted) {
+                val zCe = fs.statInZygote(liveCe).toInode()
+                val zDe = fs.statInZygote(liveDe).toInode()
+                if (zCe != fs.lstat(liveCe).toInode() || zDe != fs.lstat(liveDe).toInode()) {
+                    return pauseReport(pkg, "Verification failed: Zygote namespace did not revert to Main during RESET recovery.")
+                }
+            }
+            val newActiveId = if (wasMounted) "main" else meta.activeSlotId
+            val metaRc = metadataStore.write(
+                meta.copy(
+                    activeSlotId = newActiveId,
+                    slots = meta.slots.map {
+                        when (it.id) {
+                            slotId -> it.copy(isActive = false, cachedSizeBytes = 0L, ceInode = null, deInode = null, extInode = null)
+                            newActiveId -> it.copy(isActive = true)
+                            else -> it.copy(isActive = false)
+                        }
+                    }
+                )
+            )
+            if (metaRc != FileSystem.ERR_OK) {
+                return pauseReport(pkg, "Could not update metadata (${fs.errnoName(metaRc)}) during RESET recovery.")
+            }
+            return clearAndReport(entry, "Recovered interrupted account reset for $pkg")
+        }
+
         val isActive = when (entry.phase) {
             "RESET_ACTIVE" -> true
             "RESET_PARKED" -> false
@@ -805,6 +966,80 @@ class RecoveryEngine(
             return pauseReport(pkg, "Refusing to complete DELETE_SLOT for currently active account '$slotId'.")
         }
 
+        if (entry.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            if (slotId == "main") {
+                return pauseReport(pkg, "Refusing to delete Main slot in BIND_MOUNT mode.")
+            }
+            val slotRoot = paths.bindSlotRoot(pkg, slotId)
+            val trashSlot = "${paths.bindTrashDir(trashId)}/slot"
+            val slotSt = fs.lstat(slotRoot)
+            val trashSt = fs.lstat(trashSlot)
+            if (slotSt.isSymlink || trashSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in bind-vault slot during DELETE_SLOT recovery.")
+            }
+            if ((slotSt.exists && !slotSt.isDir) || (trashSt.exists && !trashSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in bind-vault slot during DELETE_SLOT recovery.")
+            }
+            val origIno = entry.liveCeInodeBefore
+            if (origIno != null) {
+                val atSlot = slotSt.isDir && slotSt.toInode() == origIno
+                val atTrash = trashSt.isDir && trashSt.toInode() == origIno
+                when {
+                    atSlot && !trashSt.exists -> {
+                        val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", trashId, "slot")
+                        if (rc != FileSystem.ERR_OK) {
+                            return pauseReport(pkg, "Could not move bind slot to Trash (${fs.errnoName(rc)}).")
+                        }
+                    }
+                    atTrash && !slotSt.exists -> Unit
+                    else -> return pauseReport(pkg, "Unexpected bind slot layout during DELETE_SLOT recovery (expected inode $origIno).")
+                }
+            } else if (slotSt.exists || trashSt.exists) {
+                return pauseReport(pkg, "Unexpected bind slot folder during DELETE_SLOT recovery.")
+            }
+
+            val trashSlotAfter = fs.lstat(trashSlot)
+            if (!fs.lstat(paths.bindTrashManifest(trashId)).isFile) {
+                val slotName = meta.slots.firstOrNull { it.id == slotId }?.name ?: slotId
+                val now = System.currentTimeMillis()
+                val mRc = trashManager.writeTrashManifest(
+                    TrashItem(
+                        trashId = trashId,
+                        origin = TrashOrigin.DELETED_ACCOUNT,
+                        packageName = pkg,
+                        slotId = slotId,
+                        displayName = slotName,
+                        hasCe = fs.lstat("$trashSlot/ce").isDir,
+                        hasDe = fs.lstat("$trashSlot/de").isDir,
+                        hasExt = fs.lstat("$trashSlot/ext").isDir,
+                        sizeBytes = TreeOps.computeDirSize(fs, paths.bindTrashDir(trashId)),
+                        createdAtMs = now,
+                        expiresAtMs = now + TrashManager.RETENTION_MS,
+                        isBindVault = true
+                    )
+                )
+                if (mRc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not write bind Trash manifest (${fs.errnoName(mRc)}) during DELETE_SLOT recovery.")
+                }
+            }
+            if (fs.lstat(slotRoot).exists) {
+                return pauseReport(pkg, "Verification failed: bind slot folder still exists.")
+            }
+            if (origIno != null && (!trashSlotAfter.isDir || trashSlotAfter.toInode() != origIno)) {
+                return pauseReport(pkg, "Verification failed: deleted bind slot not verified in Trash.")
+            }
+            if (!fs.lstat(paths.bindTrashManifest(trashId)).isFile) {
+                return pauseReport(pkg, "Verification failed: bind Trash manifest missing after DELETE_SLOT.")
+            }
+            if (meta.slots.any { it.id == slotId }) {
+                val metaRc = metadataStore.write(meta.copy(slots = meta.slots.filterNot { it.id == slotId }))
+                if (metaRc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not update metadata (${fs.errnoName(metaRc)}) during DELETE_SLOT recovery.")
+                }
+            }
+            return clearAndReport(entry, "Recovered interrupted delete for $pkg")
+        }
+
         data class DeleteScope(
             val scope: String,
             val slotPath: String,
@@ -919,6 +1154,124 @@ class RecoveryEngine(
         }
         if (entry.liveCeInodeBefore != null && liveCeSt.toInode() != entry.liveCeInodeBefore) {
             return pauseReport(pkg, "Live CE inode mismatch during REMOVE_APP recovery (expected ${entry.liveCeInodeBefore}).")
+        }
+
+        if (entry.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            fs.forceStopPackage(pkg)
+            fs.unmountNamespaces(paths.liveExt(pkg), includeDataAlias = false, includeExtTargets = true)
+            fs.unmountNamespaces(paths.liveDe(pkg), includeDataAlias = false, includeExtTargets = false)
+            fs.unmountNamespaces(paths.liveCe(pkg), includeDataAlias = true, includeExtTargets = false)
+
+            val bindAppDir = paths.bindAppDir(pkg)
+            val trashBindApp = "${paths.bindTrashDir(appTrashId)}/bind_app"
+            val appDirSt = fs.lstat(bindAppDir)
+            val trashAppSt = fs.lstat(trashBindApp)
+            if (appDirSt.isSymlink || trashAppSt.isSymlink) {
+                return pauseReport(pkg, "Symlink detected in bind app vault during REMOVE_APP recovery.")
+            }
+            if ((appDirSt.exists && !appDirSt.isDir) || (trashAppSt.exists && !trashAppSt.isDir)) {
+                return pauseReport(pkg, "Non-directory detected in bind app vault during REMOVE_APP recovery.")
+            }
+            val expectedBindIno = entry.targetCeInodeBefore
+            if (expectedBindIno != null) {
+                val atVault = appDirSt.isDir && appDirSt.toInode() == expectedBindIno
+                val atTrash = trashAppSt.isDir && trashAppSt.toInode() == expectedBindIno
+                if (!((atVault && !trashAppSt.exists) || (atTrash && !appDirSt.exists))) {
+                    return pauseReport(pkg, "Unexpected bind app vault layout during REMOVE_APP recovery (expected inode $expectedBindIno).")
+                }
+            } else if (appDirSt.exists || trashAppSt.exists) {
+                return pauseReport(pkg, "Unexpected bind app vault folder during REMOVE_APP recovery.")
+            }
+
+            val metaFromVault = metadataStore.read(pkg)
+            val metaFromTrash = run {
+                val raw = fs.readFileNoFollow("$trashBindApp/meta.json", maxBytes = 256 * 1024) ?: return@run null
+                val obj = SimpleJson.parseObject(raw.decodeToString()) ?: return@run null
+                obj.optObjectList("slots").associate { m ->
+                    m.optString("id") to Validators.sanitizeDisplayName(m.optString("name"), m.optString("id"))
+                }
+            }
+            val slotNames = buildMap {
+                metaFromTrash?.let { putAll(it) }
+                metaFromVault?.slots?.forEach { put(it.id, it.name) }
+            }
+            val remainingSlotIds = linkedSetOf<String>()
+            slotNames.keys.filter { Validators.isValidSlotId(it) && it != "main" && it != keepSlotId }.forEach { remainingSlotIds += it }
+            if (fs.lstat(paths.bindSlotsDir(pkg)).isDir) {
+                fs.listDir(paths.bindSlotsDir(pkg))
+                    ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidSlotId(it.name) && it.name != "main" && it.name != keepSlotId }
+                    ?.forEach { remainingSlotIds += it.name }
+            }
+
+            val now = System.currentTimeMillis()
+            for (slotId in remainingSlotIds) {
+                val slotTrashId = trashManager.deterministicTrashId(appTrashId, slotId)
+                val slotRoot = paths.bindSlotRoot(pkg, slotId)
+                val trashSlot = "${paths.bindTrashDir(slotTrashId)}/slot"
+                if (fs.lstat(slotRoot).isSymlink) {
+                    return pauseReport(pkg, "Symlink detected in bind slot '$slotId' during REMOVE_APP recovery.")
+                }
+                if (fs.lstat(slotRoot).isDir) {
+                    val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", slotTrashId, "slot")
+                    if (rc != FileSystem.ERR_OK) {
+                        return pauseReport(pkg, "Could not move bind slot '$slotId' to Trash (${fs.errnoName(rc)}).")
+                    }
+                }
+                if (fs.lstat(trashSlot).isDir) {
+                    val hasCe = fs.lstat("$trashSlot/ce").isDir
+                    val hasDe = fs.lstat("$trashSlot/de").isDir
+                    val hasExt = fs.lstat("$trashSlot/ext").isDir
+                    val existing = trashManager.readManifest(slotTrashId)
+                    if (existing == null || existing.hasCe != hasCe || existing.hasDe != hasDe || existing.hasExt != hasExt) {
+                        val mRc = trashManager.writeTrashManifest(
+                            TrashItem(
+                                trashId = slotTrashId,
+                                origin = TrashOrigin.REMOVED_APP,
+                                packageName = pkg,
+                                slotId = slotId,
+                                displayName = slotNames[slotId] ?: slotId,
+                                hasCe = hasCe,
+                                hasDe = hasDe,
+                                hasExt = hasExt,
+                                sizeBytes = TreeOps.computeDirSize(fs, paths.bindTrashDir(slotTrashId)),
+                                createdAtMs = now,
+                                expiresAtMs = now + TrashManager.RETENTION_MS,
+                                isBindVault = true
+                            )
+                        )
+                        if (mRc != FileSystem.ERR_OK) {
+                            return pauseReport(pkg, "Could not write bind Trash manifest for slot '$slotId' (${fs.errnoName(mRc)}).")
+                        }
+                    }
+                }
+            }
+
+            if (fs.lstat(bindAppDir).isDir) {
+                val rc = trashManager.moveDirToTrash(bindAppDir, "bind_app", appTrashId, "bind_app")
+                if (rc != FileSystem.ERR_OK) {
+                    return pauseReport(pkg, "Could not move bind app vault to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+
+            if (entry.liveCeInodeBefore != null && fs.lstat(paths.liveCe(pkg)).toInode() != entry.liveCeInodeBefore) {
+                return pauseReport(pkg, "Verification failed: live CE directory changed during REMOVE_APP recovery.")
+            }
+            if (fs.lstat(bindAppDir).exists) {
+                return pauseReport(pkg, "Verification failed: bind app vault folder still exists.")
+            }
+            if (expectedBindIno != null) {
+                val trashSt = fs.lstat(trashBindApp)
+                if (!trashSt.isDir || trashSt.toInode() != expectedBindIno) {
+                    return pauseReport(pkg, "Verification failed: bind app vault not verified in Trash.")
+                }
+            }
+            for (slotId in remainingSlotIds) {
+                val slotTrashId = trashManager.deterministicTrashId(appTrashId, slotId)
+                if (fs.lstat("${paths.bindTrashDir(slotTrashId)}/slot").isDir && !fs.lstat(paths.bindTrashManifest(slotTrashId)).isFile) {
+                    return pauseReport(pkg, "Verification failed: bind Trash manifest missing for removed slot '$slotId'.")
+                }
+            }
+            return clearAndReport(entry, "Recovered interrupted app removal for $pkg")
         }
 
         data class AppDirScope(
@@ -1087,14 +1440,22 @@ class RecoveryEngine(
         val slotId = entry.toSlotId.takeIf { Validators.isValidSlotId(it) }
             ?: return pauseReport(pkg, "Invalid target slot ID in $opLabel journal.")
 
-        val cePart = paths.slotCePart(pkg, slotId)
-        val dePart = paths.slotDePart(pkg, slotId)
-        val extPart = paths.slotExtPart(pkg, slotId)
-        val ceFinal = paths.slotCe(pkg, slotId)
-        val deFinal = paths.slotDe(pkg, slotId)
-        val extFinal = paths.slotExt(pkg, slotId)
+        val isBind = entry.switchMode == SwitchEngineMode.BIND_MOUNT
+        val partRoot = if (isBind) paths.bindSlotPartRoot(pkg, slotId) else null
+        val finalRoot = if (isBind) paths.bindSlotRoot(pkg, slotId) else null
+        val cePart = if (isBind) paths.bindSlotCePart(pkg, slotId) else paths.slotCePart(pkg, slotId)
+        val dePart = if (isBind) paths.bindSlotDePart(pkg, slotId) else paths.slotDePart(pkg, slotId)
+        val extPart = if (isBind) paths.bindSlotExtPart(pkg, slotId) else paths.slotExtPart(pkg, slotId)
+        val ceFinal = if (isBind) paths.bindSlotCe(pkg, slotId) else paths.slotCe(pkg, slotId)
+        val deFinal = if (isBind) paths.bindSlotDe(pkg, slotId) else paths.slotDe(pkg, slotId)
+        val extFinal = if (isBind) paths.bindSlotExt(pkg, slotId) else paths.slotExt(pkg, slotId)
 
-        val allPaths = listOf(cePart, dePart, extPart, ceFinal, deFinal, extFinal)
+        val allPaths = buildList {
+            if (partRoot != null) add(partRoot)
+            if (finalRoot != null) add(finalRoot)
+            add(cePart); add(dePart); add(extPart)
+            add(ceFinal); add(deFinal); add(extFinal)
+        }
         for (p in allPaths) {
             val st = fs.lstat(p)
             if (st.isSymlink) {
@@ -1113,7 +1474,11 @@ class RecoveryEngine(
             if (meta.activeSlotId == slotId) {
                 return pauseReport(pkg, "Unexpected active target slot '$slotId' during $opLabel recovery.")
             }
-            if (fs.lstat(cePart).exists || fs.lstat(dePart).exists || fs.lstat(extPart).exists) {
+            if ((partRoot != null && fs.lstat(partRoot).exists) ||
+                fs.lstat(cePart).exists ||
+                fs.lstat(dePart).exists ||
+                fs.lstat(extPart).exists
+            ) {
                 return pauseReport(pkg, "Leftover .part folder found alongside committed slot '$slotId'.")
             }
             val ceOk = committedSlot.ceInode == null || fs.lstat(ceFinal).let { it.isDir && it.toInode() == committedSlot.ceInode }
@@ -1134,14 +1499,30 @@ class RecoveryEngine(
                 }
             }
         }
-        val partialFinals = listOf("ce" to ceFinal, "de" to deFinal, "ext" to extFinal)
-            .filter { (_, p) -> fs.lstat(p).exists }
-        if (partialFinals.isNotEmpty()) {
-            val quarantineTrashId = trashManager.newTrashId()
-            for ((scope, path) in partialFinals) {
-                val rc = trashManager.moveDirToTrash(path, scope, quarantineTrashId, "incomplete_staged")
+        if (partRoot != null && fs.lstat(partRoot).exists) {
+            val rc = TreeOps.purgeTrashOrPart(fs, partRoot, paths)
+            if (rc != FileSystem.ERR_OK) {
+                return pauseReport(pkg, "Could not clean up staging root $partRoot (${fs.errnoName(rc)}).")
+            }
+        }
+        if (isBind && finalRoot != null) {
+            if (fs.lstat(finalRoot).exists) {
+                val quarantineTrashId = trashManager.newTrashId()
+                val rc = trashManager.moveDirToTrash(finalRoot, "bind_slot", quarantineTrashId, "incomplete_staged")
                 if (rc != FileSystem.ERR_OK) {
-                    return pauseReport(pkg, "Could not move incomplete $scope folder to Trash (${fs.errnoName(rc)}).")
+                    return pauseReport(pkg, "Could not move incomplete bind slot to Trash (${fs.errnoName(rc)}).")
+                }
+            }
+        } else {
+            val partialFinals = listOf("ce" to ceFinal, "de" to deFinal, "ext" to extFinal)
+                .filter { (_, p) -> fs.lstat(p).exists }
+            if (partialFinals.isNotEmpty()) {
+                val quarantineTrashId = trashManager.newTrashId()
+                for ((scope, path) in partialFinals) {
+                    val rc = trashManager.moveDirToTrash(path, scope, quarantineTrashId, "incomplete_staged")
+                    if (rc != FileSystem.ERR_OK) {
+                        return pauseReport(pkg, "Could not move incomplete $scope folder to Trash (${fs.errnoName(rc)}).")
+                    }
                 }
             }
         }
@@ -1349,7 +1730,7 @@ class RecoveryEngine(
             is JournalStore.JournalReadResult.Valid -> {
                 val e = inspection.entry
                 appendLine(
-                    "Journal entry: opId=${e.opId} op=${e.operation} phase=${e.phase} " +
+                    "Journal entry: opId=${e.opId} op=${e.operation} mode=${e.switchMode} phase=${e.phase} " +
                         "pkg=${e.packageName} from=${e.fromSlotId} to=${e.toSlotId} " +
                         "swapExt=${e.swapExt} wasEnabled=${e.wasEnabledBefore} uid=${e.capturedUid}"
                 )
@@ -1373,19 +1754,28 @@ class RecoveryEngine(
                             val count = if (st.isDir) fs.countDirEntries(p) else -1
                             appendLine("  $label ($p): exists=${st.exists} dir=${st.isDir} symlink=${st.isSymlink} dev=${st.dev} ino=${st.ino} uid=${st.uid} entries=$count")
                         }
-                        statLine("ce.live", paths.liveCe(pkg))
-                        statLine("ce.from", paths.slotCe(pkg, e.fromSlotId))
-                        statLine("ce.fromTmp", paths.slotCeTmp(pkg, e.fromSlotId))
-                        statLine("ce.to", paths.slotCe(pkg, e.toSlotId))
-                        statLine("de.live", paths.liveDe(pkg))
-                        statLine("de.from", paths.slotDe(pkg, e.fromSlotId))
-                        statLine("de.fromTmp", paths.slotDeTmp(pkg, e.fromSlotId))
-                        statLine("de.to", paths.slotDe(pkg, e.toSlotId))
-                        if (e.swapExt) {
-                            statLine("ext.live", paths.liveExt(pkg))
-                            statLine("ext.from", paths.slotExt(pkg, e.fromSlotId))
-                            statLine("ext.fromTmp", paths.slotExtTmp(pkg, e.fromSlotId))
-                            statLine("ext.to", paths.slotExt(pkg, e.toSlotId))
+                        if (e.switchMode == SwitchEngineMode.BIND_MOUNT) {
+                            statLine("ce.live", paths.liveCe(pkg))
+                            statLine("de.live", paths.liveDe(pkg))
+                            if (e.toSlotId != "main") {
+                                statLine("ce.bindTo", paths.bindSlotCe(pkg, e.toSlotId))
+                                statLine("de.bindTo", paths.bindSlotDe(pkg, e.toSlotId))
+                            }
+                        } else {
+                            statLine("ce.live", paths.liveCe(pkg))
+                            statLine("ce.from", paths.slotCe(pkg, e.fromSlotId))
+                            statLine("ce.fromTmp", paths.slotCeTmp(pkg, e.fromSlotId))
+                            statLine("ce.to", paths.slotCe(pkg, e.toSlotId))
+                            statLine("de.live", paths.liveDe(pkg))
+                            statLine("de.from", paths.slotDe(pkg, e.fromSlotId))
+                            statLine("de.fromTmp", paths.slotDeTmp(pkg, e.fromSlotId))
+                            statLine("de.to", paths.slotDe(pkg, e.toSlotId))
+                            if (e.swapExt) {
+                                statLine("ext.live", paths.liveExt(pkg))
+                                statLine("ext.from", paths.slotExt(pkg, e.fromSlotId))
+                                statLine("ext.fromTmp", paths.slotExtTmp(pkg, e.fromSlotId))
+                                statLine("ext.to", paths.slotExt(pkg, e.toSlotId))
+                            }
                         }
                     }
                 }

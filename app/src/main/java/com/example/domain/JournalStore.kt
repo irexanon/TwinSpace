@@ -122,6 +122,9 @@ class JournalStore(
                 quarantinedCeTrashId = obj.optString("quarantinedCeTrashId"),
                 quarantinedDeTrashId = obj.optString("quarantinedDeTrashId"),
                 quarantinedExtTrashId = obj.optString("quarantinedExtTrashId"),
+                switchMode = runCatching {
+                    SwitchEngineMode.valueOf(obj.optString("switchMode", SwitchEngineMode.RENAME.name))
+                }.getOrDefault(SwitchEngineMode.RENAME),
                 startedAtMs = obj.optLong("startedAtMs", 0L),
                 lastError = obj.optString("lastError")
             )
@@ -183,6 +186,7 @@ class JournalStore(
             "quarantinedCeTrashId" to entry.quarantinedCeTrashId,
             "quarantinedDeTrashId" to entry.quarantinedDeTrashId,
             "quarantinedExtTrashId" to entry.quarantinedExtTrashId,
+            "switchMode" to entry.switchMode.name,
             "startedAtMs" to entry.startedAtMs,
             "lastError" to entry.lastError
         )

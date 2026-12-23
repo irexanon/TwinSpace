@@ -48,6 +48,7 @@ import com.example.data.BackdropStyle
 import com.example.data.SizeCacheStore
 import com.example.data.SpacePreferences
 import com.example.domain.ProbeGateState
+import com.example.domain.SwitchEngineMode
 import com.example.ui.components.ConnectedButtonGroup
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
@@ -66,6 +67,7 @@ fun SettingsScreen(
     trashBytes: Long,
     onBack: () -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
+    onSelectSwitchMode: (SwitchEngineMode) -> Unit = {},
     onOpenAppearance: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit,
     onToggleAutoLaunch: (Boolean) -> Unit,
@@ -80,6 +82,10 @@ fun SettingsScreen(
     val c = TwinTheme.colors
     val visuals = TwinTheme.visuals
     val currentTheme = AppThemeMode.fromKey(preferences.themeMode)
+    val selectedSwitchMode = SwitchEngineMode.entries
+        .firstOrNull { it.name == preferences.switchEngineMode }
+        ?: SwitchEngineMode.BIND_MOUNT
+    val canIsolateExt = probeGate.canIsolateExternalFor(selectedSwitchMode)
     val presetName = if (preferences.dynamicColor) {
         "Material You"
     } else {
@@ -184,15 +190,48 @@ fun SettingsScreen(
                     HairlineDivider()
                     ToggleRow(
                         title = stringResource(R.string.settings_isolate_ext),
-                        subtitle = if (probeGate.canIsolateExternal) {
+                        subtitle = if (canIsolateExt) {
                             "Also swap external app files by default"
                         } else {
                             "Unavailable: external check did not pass"
                         },
-                        checked = preferences.isolateExternalByDefault && probeGate.canIsolateExternal,
-                        enabled = probeGate.canIsolateExternal,
+                        checked = preferences.isolateExternalByDefault && canIsolateExt,
+                        enabled = canIsolateExt,
                         onCheckedChange = onToggleIsolateExt,
                         testTag = "toggle_isolate_ext"
+                    )
+                }
+            }
+        }
+
+        item(key = "engine_mode") {
+            Column {
+                SectionHeader("Switch engine (new apps)")
+                GroupedCard {
+                    Box(modifier = Modifier.padding(Spacing.sm)) {
+                        ConnectedButtonGroup(
+                            options = listOf(SwitchEngineMode.BIND_MOUNT, SwitchEngineMode.RENAME),
+                            selected = selectedSwitchMode,
+                            labelOf = {
+                                if (it == SwitchEngineMode.BIND_MOUNT) "Safe Bind-Mount" else "Stealth Rename"
+                            },
+                            onSelect = onSelectSwitchMode,
+                            testTagPrefix = "switch_mode_chip"
+                        )
+                    }
+                    HairlineDivider(startIndent = Spacing.md)
+                    GroupedRow(
+                        title = if (selectedSwitchMode == SwitchEngineMode.BIND_MOUNT) {
+                            "Safe Bind-Mount (recommended)"
+                        } else {
+                            "Stealth Rename (disk swap)"
+                        },
+                        subtitle = if (selectedSwitchMode == SwitchEngineMode.BIND_MOUNT) {
+                            "Main stays in app storage forever. Parked accounts live in /data/local/.twinspace_vault and survive reboots, uninstalls, and root loss. Rebooting reverts cleanly to Main."
+                        } else {
+                            "Swaps account folders directly on disk so the selected account stays active after reboot as long as TwinSpace stays installed."
+                        },
+                        maxSubtitleLines = 5
                     )
                 }
             }

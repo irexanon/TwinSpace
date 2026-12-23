@@ -11,7 +11,8 @@ data class VaultPaths(
     val ceVault: String = "/data/user/0/com.irexanon.twinspace/no_backup/vault",
     val deVault: String = "/data/user_de/0/com.irexanon.twinspace/no_backup/vault",
     val extVault: String = "/data/media/0/.twinspace",
-    val legacyVault: String = "/data/adb/twinspace/containers"
+    val legacyVault: String = "/data/adb/twinspace/containers",
+    val bindVault: String = "/data/local/.twinspace_vault"
 ) {
     companion object {
         val DEFAULT = VaultPaths()
@@ -54,6 +55,48 @@ data class VaultPaths(
         "${slotsDirDe(pkg)}/${Validators.validateSlotId(slotId)}.part"
     fun slotExtPart(pkg: String, slotId: String): String =
         "${slotsDirExt(pkg)}/${Validators.validateSlotId(slotId)}.part"
+
+    // Safe Bind-Mount vault paths (/data/local/.twinspace_vault) — survive TwinSpace uninstall, reboot, and root loss
+    fun bindAppsRoot(): String = "$bindVault/apps"
+    fun bindAppDir(pkg: String): String = "${bindAppsRoot()}/${Validators.validatePackageName(pkg)}"
+    fun bindMetaFile(pkg: String): String = "${bindAppDir(pkg)}/meta.json"
+    fun bindSlotsDir(pkg: String): String = "${bindAppDir(pkg)}/slots"
+    fun bindSlotRoot(pkg: String, slotId: String): String =
+        "${bindSlotsDir(pkg)}/${Validators.validateSlotId(slotId)}"
+    fun bindSlotCe(pkg: String, slotId: String): String = "${bindSlotRoot(pkg, slotId)}/ce"
+    fun bindSlotDe(pkg: String, slotId: String): String = "${bindSlotRoot(pkg, slotId)}/de"
+    fun bindSlotExt(pkg: String, slotId: String): String = "${bindSlotRoot(pkg, slotId)}/ext"
+
+    fun bindSlotPartRoot(pkg: String, slotId: String): String =
+        "${bindSlotsDir(pkg)}/${Validators.validateSlotId(slotId)}.part"
+    fun bindSlotCePart(pkg: String, slotId: String): String = "${bindSlotPartRoot(pkg, slotId)}/ce"
+    fun bindSlotDePart(pkg: String, slotId: String): String = "${bindSlotPartRoot(pkg, slotId)}/de"
+    fun bindSlotExtPart(pkg: String, slotId: String): String = "${bindSlotPartRoot(pkg, slotId)}/ext"
+
+    fun bindTrashRoot(): String = "$bindVault/trash"
+    fun bindTrashDir(trashId: String): String = "${bindTrashRoot()}/${Validators.validateTrashId(trashId)}"
+    fun bindTrashManifest(trashId: String): String = "${bindTrashDir(trashId)}/trash_meta.json"
+
+    fun cePathForSlot(meta: AppMetadata, slotId: String): String = when (meta.switchMode) {
+        SwitchEngineMode.BIND_MOUNT ->
+            if (slotId == "main") liveCe(meta.packageName) else bindSlotCe(meta.packageName, slotId)
+        SwitchEngineMode.RENAME ->
+            if (slotId == meta.activeSlotId) liveCe(meta.packageName) else slotCe(meta.packageName, slotId)
+    }
+
+    fun dePathForSlot(meta: AppMetadata, slotId: String): String = when (meta.switchMode) {
+        SwitchEngineMode.BIND_MOUNT ->
+            if (slotId == "main") liveDe(meta.packageName) else bindSlotDe(meta.packageName, slotId)
+        SwitchEngineMode.RENAME ->
+            if (slotId == meta.activeSlotId) liveDe(meta.packageName) else slotDe(meta.packageName, slotId)
+    }
+
+    fun extPathForSlot(meta: AppMetadata, slotId: String): String = when (meta.switchMode) {
+        SwitchEngineMode.BIND_MOUNT ->
+            if (slotId == "main") liveExt(meta.packageName) else bindSlotExt(meta.packageName, slotId)
+        SwitchEngineMode.RENAME ->
+            if (slotId == meta.activeSlotId) liveExt(meta.packageName) else slotExt(meta.packageName, slotId)
+    }
 
     fun trashRootCe(): String = "$ceVault/trash"
     fun trashRootDe(): String = "$deVault/trash"

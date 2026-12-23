@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ShortcutHelper
 import com.example.domain.AccountSlot
 import com.example.domain.ManagedAppRecord
+import com.example.domain.SwitchEngineMode
 import com.example.ui.components.AccountActionsSheet
 import com.example.ui.components.AppPrivacySheet
 import com.example.ui.components.ConfirmSheet
@@ -467,28 +468,33 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         onSwitchAccount = { app, slot -> viewModel.switchAccount(app.packageName, slot.id) },
                                         onOpenAccountActions = { app, slot -> actionsTarget = app to slot }
                                     )
-                                    SubRoute.AddApp -> AddAppScreen(
-                                        installedApps = state.installedApps,
-                                        appIcons = state.appIcons,
-                                        showSystemApps = state.preferences.showSystemApps,
-                                        canMutate = state.probeGate.canMutateAccounts,
-                                        probeBlockReason = state.probeGate.blockReason(),
-                                        onBack = { subRoute = SubRoute.None },
-                                        onToggleSystemApps = viewModel::setShowSystemApps,
-                                        onRequestIcon = viewModel::requestIcon,
-                                        onOpenProbe = {
-                                            probeReturnRoute = SubRoute.AddApp
-                                            subRoute = SubRoute.Probe
-                                        },
-                                        onAddApp = { app ->
-                                            viewModel.enrollApp(app.packageName) { ok ->
-                                                if (ok) {
-                                                    subRoute = SubRoute.AppDetail(app.packageName)
+                                    SubRoute.AddApp -> {
+                                        val selectedMode = SwitchEngineMode.entries
+                                            .firstOrNull { it.name == state.preferences.switchEngineMode }
+                                            ?: SwitchEngineMode.BIND_MOUNT
+                                        AddAppScreen(
+                                            installedApps = state.installedApps,
+                                            appIcons = state.appIcons,
+                                            showSystemApps = state.preferences.showSystemApps,
+                                            canMutate = state.probeGate.canMutateFor(selectedMode),
+                                            probeBlockReason = state.probeGate.blockReasonFor(selectedMode),
+                                            onBack = { subRoute = SubRoute.None },
+                                            onToggleSystemApps = viewModel::setShowSystemApps,
+                                            onRequestIcon = viewModel::requestIcon,
+                                            onOpenProbe = {
+                                                probeReturnRoute = SubRoute.AddApp
+                                                subRoute = SubRoute.Probe
+                                            },
+                                            onAddApp = { app ->
+                                                viewModel.enrollApp(app.packageName) { ok ->
+                                                    if (ok) {
+                                                        subRoute = SubRoute.AppDetail(app.packageName)
+                                                    }
                                                 }
-                                            }
-                                        },
-                                        isLoading = state.isLoadingInstalledApps
-                                    )
+                                            },
+                                            isLoading = state.isLoadingInstalledApps
+                                        )
+                                    }
                                     SubRoute.Settings -> SettingsScreen(
                                         preferences = state.preferences,
                                         probeGate = state.probeGate,
@@ -496,6 +502,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         trashBytes = state.trashTotalBytes,
                                         onBack = { subRoute = SubRoute.None },
                                         onSelectTheme = viewModel::setThemeMode,
+                                        onSelectSwitchMode = viewModel::setSwitchEngineMode,
                                         onOpenAppearance = {
                                             appearanceReturnToSettings = true
                                             subRoute = SubRoute.Appearance
@@ -533,7 +540,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                 icon = state.appIcons[app.packageName],
                                                 switchProgress = state.switchProgress,
                                                 verifiedPulseKey = state.verifiedPulseKey,
-                                                canMutate = state.probeGate.canMutateAccounts,
+                                                canMutate = state.probeGate.canMutateFor(app.switchMode),
                                                 sharedTransitionScope = this@SharedTransitionLayout,
                                                 animatedContentScope = this@AnimatedContent,
                                                 onBack = { subRoute = SubRoute.None },
@@ -545,7 +552,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                     privacyTarget = app
                                                 },
                                                 onRemoveApp = { removeAppTarget = app },
-                                                probeBlockReason = state.probeGate.blockReason(),
+                                                probeBlockReason = state.probeGate.blockReasonFor(app.switchMode),
                                                 onOpenProbe = {
                                                     probeReturnRoute = target
                                                     subRoute = SubRoute.Probe
@@ -638,7 +645,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     createForApp?.let { app ->
         CreateAccountSheet(
             appLabel = app.label,
-            externalIsolationAvailable = state.probeGate.canIsolateExternal,
+            externalIsolationAvailable = state.probeGate.canIsolateExternalFor(app.switchMode),
             defaultIncludeExternal = app.includeExternalByDefault,
             onDismiss = { createForApp = null },
             onCreate = { name, color, ext ->
@@ -653,7 +660,9 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
             appLabel = app.label,
             slot = slot,
             isActive = slot.id == app.activeSlotId,
-            canMutate = state.probeGate.canMutateAccounts,
+            canMutate = state.probeGate.canMutateFor(app.switchMode),
+            canDelete = slot.id != app.activeSlotId &&
+                !(app.switchMode == SwitchEngineMode.BIND_MOUNT && slot.id == "main"),
             onDismiss = { actionsTarget = null },
             onUpdateAppearance = { name, color ->
                 viewModel.updateAccountAppearance(app.packageName, slot.id, name, color)
@@ -675,7 +684,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     duplicateTarget?.let { (app, slot) ->
         CreateAccountSheet(
             appLabel = app.label,
-            externalIsolationAvailable = state.probeGate.canIsolateExternal,
+            externalIsolationAvailable = state.probeGate.canIsolateExternalFor(app.switchMode),
             defaultIncludeExternal = slot.includeExternal,
             title = "Duplicate account",
             subtitle = "Copies ${slot.name}'s data into a new account slot for ${app.label}.",

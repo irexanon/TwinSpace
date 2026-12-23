@@ -45,6 +45,7 @@ fun AccountActionsSheet(
     slot: AccountSlot,
     isActive: Boolean,
     canMutate: Boolean,
+    canDelete: Boolean = !isActive,
     onDismiss: () -> Unit,
     onUpdateAppearance: (name: String, colorKey: String) -> Unit,
     onDuplicate: () -> Unit,
@@ -194,7 +195,7 @@ fun AccountActionsSheet(
                     onClick = if (canMutate) ({ onDismiss(); onReset() }) else null,
                     testTag = "action_reset_account"
                 )
-                if (!isActive) {
+                if (canDelete) {
                     HairlineDivider(startIndent = 54.dp)
                     GroupedRow(
                         title = "Move to Trash",

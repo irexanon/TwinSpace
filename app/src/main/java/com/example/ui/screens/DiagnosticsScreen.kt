@@ -131,10 +131,12 @@ fun DiagnosticsScreen(
                     HairlineDivider()
                     GroupedRow(
                         title = "Compatibility check",
-                        subtitle = when {
-                            probeGate.canMutateAccounts && probeGate.canIsolateExternal -> "Passed (CE, DE, external, reboot)"
-                            probeGate.canMutateAccounts -> "Passed (CE, DE, reboot · external disabled)"
-                            else -> probeGate.blockReason().orEmpty()
+                        subtitle = if (probeGate.canMutateAccounts) {
+                            val bindStatus = if (probeGate.canUseBindMount) "Ready" else "Not verified"
+                            val renameStatus = if (probeGate.canMutateRename) "Ready" else "Not verified"
+                            "Safe Bind-Mount: $bindStatus · Stealth Rename: $renameStatus"
+                        } else {
+                            probeGate.blockReason().orEmpty()
                         }
                     )
                     HairlineDivider()

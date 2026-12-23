@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.SwitchEngineMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -54,7 +55,8 @@ data class SpacePreferences(
     val isolateExternalByDefault: Boolean = false,
     val showSystemApps: Boolean = false,
     val onboardingCompleted: Boolean = false,
-    val lastSwitchDurationMs: Long = 0L
+    val lastSwitchDurationMs: Long = 0L,
+    val switchEngineMode: String = SwitchEngineMode.BIND_MOUNT.name
 )
 
 class SpacePreferencesRepository(private val context: Context) {
@@ -74,9 +76,12 @@ class SpacePreferencesRepository(private val context: Context) {
         private val KEY_SHOW_SYSTEM = booleanPreferencesKey("show_system_apps")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
         private val KEY_LAST_SWITCH_MS = longPreferencesKey("last_switch_duration_ms")
+        private val KEY_SWITCH_ENGINE_MODE = stringPreferencesKey("switch_engine_mode")
     }
 
     val preferencesFlow: Flow<SpacePreferences> = context.twinSpaceDataStore.data.map { prefs ->
+        val rawMode = prefs[KEY_SWITCH_ENGINE_MODE] ?: SwitchEngineMode.BIND_MOUNT.name
+        val validMode = SwitchEngineMode.entries.firstOrNull { it.name == rawMode } ?: SwitchEngineMode.BIND_MOUNT
         SpacePreferences(
             themeMode = prefs[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM.key,
             themePresetId = prefs[KEY_THEME_PRESET] ?: "clean",
@@ -91,7 +96,8 @@ class SpacePreferencesRepository(private val context: Context) {
             isolateExternalByDefault = prefs[KEY_ISOLATE_EXT] ?: false,
             showSystemApps = prefs[KEY_SHOW_SYSTEM] ?: false,
             onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
-            lastSwitchDurationMs = prefs[KEY_LAST_SWITCH_MS] ?: 0L
+            lastSwitchDurationMs = prefs[KEY_LAST_SWITCH_MS] ?: 0L,
+            switchEngineMode = validMode.name
         )
     }
 
@@ -152,5 +158,9 @@ class SpacePreferencesRepository(private val context: Context) {
 
     suspend fun setLastSwitchDurationMs(durationMs: Long) {
         context.twinSpaceDataStore.edit { it[KEY_LAST_SWITCH_MS] = durationMs }
+    }
+
+    suspend fun setSwitchEngineMode(mode: SwitchEngineMode) {
+        context.twinSpaceDataStore.edit { it[KEY_SWITCH_ENGINE_MODE] = mode.name }
     }
 }

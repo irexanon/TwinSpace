@@ -151,4 +151,33 @@ class RealFileSystem(
         }
         return Shell.cmd("monkey -p $safePkg -c android.intent.category.LAUNCHER 1").exec().isSuccess
     }
+
+    override fun bindMountNamespaces(
+        src: String,
+        target: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int = service.bindMountNamespaces(src, target, includeDataAlias, includeExtTargets)
+
+    override fun unmountNamespaces(
+        target: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int = service.unmountNamespaces(target, includeDataAlias, includeExtTargets)
+
+    override fun statInZygote(path: String): FileSystem.Stat {
+        val raw = service.statInZygote(path)
+        val err = raw.getOrElse(0) { FileSystem.ERR_EINVAL.toLong() }.toInt()
+        if (err != FileSystem.ERR_OK) return FileSystem.Stat(errno = err)
+        return FileSystem.Stat(
+            errno = err,
+            dev = raw.getOrElse(1) { 0L },
+            ino = raw.getOrElse(2) { 0L },
+            mode = raw.getOrElse(3) { 0L }.toInt(),
+            uid = raw.getOrElse(4) { 0L }.toInt(),
+            gid = raw.getOrElse(5) { 0L }.toInt(),
+            size = raw.getOrElse(6) { 0L },
+            isSymlink = raw.getOrElse(7) { 0L } == 1L
+        )
+    }
 }

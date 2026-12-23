@@ -39,4 +39,8 @@ interface ITwinSpaceRoot {
     String readLink(String path);
     int createSymlink(String target, String linkPath);
     boolean isProcessRunningForUid(int uid);
+    int bindMountNamespaces(String src, String target, boolean includeDataAlias, boolean includeExtTargets);
+    int unmountNamespaces(String target, boolean includeDataAlias, boolean includeExtTargets);
+    /** Returns [errno, st_dev, st_ino, st_mode, st_uid, st_gid, st_size, isSymlink] from Zygote mount namespace. */
+    long[] statInZygote(String path);
 }

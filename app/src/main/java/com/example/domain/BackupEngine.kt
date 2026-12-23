@@ -48,7 +48,8 @@ class BackupEngine(
     private val probeGateProvider: () -> ProbeGateState,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val kdfIterations: Int = BackupManifest.DEFAULT_KDF_ITERATIONS,
-    private val crashHook: (stage: String) -> Unit = {}
+    private val crashHook: (stage: String) -> Unit = {},
+    private val defaultSwitchModeProvider: () -> SwitchEngineMode = { SwitchEngineMode.RENAME }
 ) {
 
     companion object {
@@ -96,6 +97,15 @@ class BackupEngine(
         val slot = meta.slots.firstOrNull { it.id == safeSlot }
             ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
 
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT && safeSlot == "main" && meta.activeSlotId != "main") {
+            password.fill('\u0000')
+            return@withLock EngineResult.Err(
+                "Switch to Main first",
+                "Main is currently hidden beneath the active account mount.",
+                "Switch to Main before backing up Main."
+            )
+        }
+
         val isActive = meta.activeSlotId == safeSlot
         val wasEnabledBefore = if (isActive) fs.isPackageEnabled(safePkg) else false
         if (isActive) {
@@ -103,9 +113,9 @@ class BackupEngine(
             fs.forceStopPackage(safePkg)
         }
 
-        val ceRoot = if (isActive) paths.liveCe(safePkg) else paths.slotCe(safePkg, safeSlot)
-        val deRoot = if (isActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, safeSlot)
-        val extRoot = if (isActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, safeSlot)
+        val ceRoot = paths.cePathForSlot(meta, safeSlot)
+        val deRoot = paths.dePathForSlot(meta, safeSlot)
+        val extRoot = paths.extPathForSlot(meta, safeSlot)
 
         val includeCe = fs.lstat(ceRoot).isDir
         val includeDe = fs.lstat(deRoot).isDir
@@ -279,23 +289,29 @@ class BackupEngine(
         }
 
         var targetPkg = ""
+        var targetMode = SwitchEngineMode.RENAME
         var journalWritten = false
         val newSlotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
 
         fun cleanupPartsAndCheckAllClean(pkg: String): Boolean {
             if (pkg.isBlank() || !Validators.isValidPackageName(pkg)) return true
+            val isBind = targetMode == SwitchEngineMode.BIND_MOUNT
+            val partRoot = if (isBind) paths.bindSlotPartRoot(pkg, newSlotId) else null
             val parts = listOf(
-                paths.slotCePart(pkg, newSlotId),
-                paths.slotDePart(pkg, newSlotId),
-                paths.slotExtPart(pkg, newSlotId)
+                if (isBind) paths.bindSlotCePart(pkg, newSlotId) else paths.slotCePart(pkg, newSlotId),
+                if (isBind) paths.bindSlotDePart(pkg, newSlotId) else paths.slotDePart(pkg, newSlotId),
+                if (isBind) paths.bindSlotExtPart(pkg, newSlotId) else paths.slotExtPart(pkg, newSlotId)
             )
             parts.forEach { p -> if (fs.lstat(p).exists) TreeOps.purgeTrashOrPart(fs, p, paths) }
+            if (partRoot != null && fs.lstat(partRoot).exists) TreeOps.purgeTrashOrPart(fs, partRoot, paths)
             val finals = listOf(
-                paths.slotCe(pkg, newSlotId),
-                paths.slotDe(pkg, newSlotId),
-                paths.slotExt(pkg, newSlotId)
+                if (isBind) paths.bindSlotCe(pkg, newSlotId) else paths.slotCe(pkg, newSlotId),
+                if (isBind) paths.bindSlotDe(pkg, newSlotId) else paths.slotDe(pkg, newSlotId),
+                if (isBind) paths.bindSlotExt(pkg, newSlotId) else paths.slotExt(pkg, newSlotId)
             )
-            return parts.none { fs.lstat(it).exists } && finals.none { fs.lstat(it).exists }
+            return parts.none { fs.lstat(it).exists } &&
+                (partRoot == null || !fs.lstat(partRoot).exists) &&
+                finals.none { fs.lstat(it).exists }
         }
 
         try {
@@ -321,6 +337,13 @@ class BackupEngine(
                 ?: throw IllegalArgumentException("Manifest could not be parsed")
 
             targetPkg = Validators.validatePackageName(manifest.packageName)
+            val existingMetaBefore = metadataStore.readOrRebuild(targetPkg)
+            targetMode = existingMetaBefore?.switchMode ?: defaultSwitchModeProvider()
+            gate.blockReasonFor(targetMode)?.let { reason ->
+                return@withLock EngineResult.Err("Restore blocked", reason, "Run the compatibility check first.")
+            }
+            val allowExt = gate.canIsolateExternalFor(targetMode)
+            val isBind = targetMode == SwitchEngineMode.BIND_MOUNT
 
             val journal = JournalEntry(
                 opId = UUID.randomUUID().toString().replace("-", "").take(12),
@@ -329,7 +352,8 @@ class BackupEngine(
                 toSlotId = newSlotId,
                 phase = "EXTRACTING",
                 wasEnabledBefore = false,
-                swapExt = manifest.includeExt && gate.canIsolateExternal,
+                swapExt = manifest.includeExt && allowExt,
+                switchMode = targetMode,
                 startedAtMs = clockMs()
             )
             val jRc = journalStore.write(journal)
@@ -344,12 +368,23 @@ class BackupEngine(
             journalWritten = true
             crashHook("RESTORE_JOURNALED")
 
-            val cePart = paths.slotCePart(targetPkg, newSlotId)
-            val dePart = paths.slotDePart(targetPkg, newSlotId)
-            val extPart = paths.slotExtPart(targetPkg, newSlotId)
-            val ceFinal = paths.slotCe(targetPkg, newSlotId)
-            val deFinal = paths.slotDe(targetPkg, newSlotId)
-            val extFinal = paths.slotExt(targetPkg, newSlotId)
+            val partRoot = if (isBind) paths.bindSlotPartRoot(targetPkg, newSlotId) else null
+            val finalRoot = if (isBind) paths.bindSlotRoot(targetPkg, newSlotId) else null
+            val cePart = if (isBind) paths.bindSlotCePart(targetPkg, newSlotId) else paths.slotCePart(targetPkg, newSlotId)
+            val dePart = if (isBind) paths.bindSlotDePart(targetPkg, newSlotId) else paths.slotDePart(targetPkg, newSlotId)
+            val extPart = if (isBind) paths.bindSlotExtPart(targetPkg, newSlotId) else paths.slotExtPart(targetPkg, newSlotId)
+            val ceFinal = if (isBind) paths.bindSlotCe(targetPkg, newSlotId) else paths.slotCe(targetPkg, newSlotId)
+            val deFinal = if (isBind) paths.bindSlotDe(targetPkg, newSlotId) else paths.slotDe(targetPkg, newSlotId)
+            val extFinal = if (isBind) paths.bindSlotExt(targetPkg, newSlotId) else paths.slotExt(targetPkg, newSlotId)
+
+            if (isBind && partRoot != null) {
+                val travRc = metadataStore.ensureBindTraversalDirs(targetPkg)
+                check(travRc == FileSystem.ERR_OK) { "Could not prepare bind vault folders: ${fs.errnoName(travRc)}" }
+                val pRc = fs.mkdirsNoFollow(partRoot, 0b111_001_001)
+                check(pRc == FileSystem.ERR_OK || fs.lstat(partRoot).isDir) {
+                    "Could not create staging folder: ${fs.errnoName(pRc)}"
+                }
+            }
 
             var usedCe = false
             var usedDe = false
@@ -380,7 +415,7 @@ class BackupEngine(
                 val sizeOrLen = dis.readLong()
                 require(sizeOrLen >= 0L) { "Negative entry size" }
 
-                val skipExt = scope == "ext" && !gate.canIsolateExternal
+                val skipExt = scope == "ext" && !allowExt
                 val baseDir = when (scope) {
                     "ce" -> { usedCe = true; cePart }
                     "de" -> { usedDe = true; dePart }
@@ -447,7 +482,7 @@ class BackupEngine(
             crashHook("RESTORE_EXTRACTED")
 
             // Verify checksums when all original scopes were restored.
-            if (!manifest.includeExt || gate.canIsolateExternal) {
+            if (!manifest.includeExt || allowExt) {
                 val verifyDigest = MessageDigest.getInstance("SHA-256")
                 val verifyScopes = buildList {
                     if (usedCe) add("ce" to cePart)
@@ -479,23 +514,38 @@ class BackupEngine(
             crashHook("RESTORE_VERIFIED")
 
             // Atomically move `.part` → final new slot (never overwrites!).
+            if (isBind && finalRoot != null) {
+                val mkRootRc = fs.mkdirSingle(finalRoot, 0b111_001_001)
+                check(mkRootRc == FileSystem.ERR_OK || fs.lstat(finalRoot).isDir) {
+                    "Create bind slot root failed: ${fs.errnoName(mkRootRc)}"
+                }
+                fs.lchownNoFollow(finalRoot, 0, 0)
+                fs.chmodNoFollow(finalRoot, 0b111_001_001)
+            }
             if (usedCe) {
-                fs.mkdirsNoFollow(paths.slotsDirCe(targetPkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirCe(targetPkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(cePart, ceFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize CE failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirCe(targetPkg))
+                fs.fsyncDir(parent)
             }
             if (usedDe) {
-                fs.mkdirsNoFollow(paths.slotsDirDe(targetPkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirDe(targetPkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(dePart, deFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize DE failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirDe(targetPkg))
+                fs.fsyncDir(parent)
             }
             if (usedExt) {
-                fs.mkdirsNoFollow(paths.slotsDirExt(targetPkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirExt(targetPkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(extPart, extFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize EXT failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirExt(targetPkg))
+                fs.fsyncDir(parent)
+            }
+            if (isBind && partRoot != null && fs.lstat(partRoot).exists) {
+                TreeOps.purgeTrashOrPart(fs, partRoot, paths)
+                fs.fsyncDir(paths.bindSlotsDir(targetPkg))
             }
 
             // Ensure app is registered in metadata without disturbing current live account.
@@ -512,7 +562,7 @@ class BackupEngine(
                 colorKey = AccountColor.TEAL.key,
                 isActive = false,
                 includeExternal = usedExt,
-                lastKnownUid = if (uid > 10000) uid else -1,
+                lastKnownUid = -1,
                 ceInode = fs.lstat(ceFinal).toInode(),
                 deInode = fs.lstat(deFinal).toInode(),
                 extInode = if (usedExt) fs.lstat(extFinal).toInode() else null,
@@ -540,7 +590,8 @@ class BackupEngine(
                     packageName = targetPkg,
                     activeSlotId = "main",
                     includeExternalByDefault = false,
-                    slots = listOf(mainSlot, newSlot)
+                    slots = listOf(mainSlot, newSlot),
+                    switchMode = targetMode
                 )
             }
             val metaRc = metadataStore.write(updatedMeta)
@@ -562,7 +613,7 @@ class BackupEngine(
                 )
             }
 
-            val warning = if (manifest.includeExt && !gate.canIsolateExternal) {
+            val warning = if (manifest.includeExt && !allowExt) {
                 "External files in the backup were skipped because external isolation is disabled on this device."
             } else null
             EngineResult.Ok(targetPkg to newSlot, warning = warning)

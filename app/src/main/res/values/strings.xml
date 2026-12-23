@@ -29,7 +29,7 @@
     <string name="limit_ban_logout">Apps with anti-cheat, banking/integrity checks, or server-side session checks may sign you out or suspend/ban your account. Use at your own risk.</string>
     <string name="limit_keystore">Apps that bind logins to Android Keystore hardware keys may require signing in again after switching.</string>
     <string name="limit_account_manager">System-level Google or phone accounts in Android Settings are not swapped.</string>
-    <string name="limit_keep_twinspace">Parked accounts are stored inside TwinSpace’s private folder so Android preserves them across reboots. Do not uninstall TwinSpace or clear TwinSpace’s app data while accounts are parked.</string>
+    <string name="limit_keep_twinspace">In Safe Bind-Mount mode, Main never leaves app storage and extra accounts live in /data/local/.twinspace_vault (they survive reboots, TwinSpace uninstall, and root loss; rebooting returns cleanly to Main). In Stealth Rename mode, do not uninstall TwinSpace or clear its data while accounts are parked.</string>
 
     <!-- Warnings / banners -->
     <string name="banner_legacy_pkg_title">Older TwinSpace build detected</string>
@@ -85,10 +85,10 @@
 
     <!-- Probe -->
     <string name="probe_title">Compatibility check</string>
-    <string name="probe_entry_title">Rename &amp; vault probe</string>
-    <string name="probe_entry_desc">Test safe folder moves and reboot persistence on empty dummy folders</string>
+    <string name="probe_entry_title">Engine &amp; vault probe</string>
+    <string name="probe_entry_desc">Test Safe Bind-Mount namespaces, rename moves, and reboot persistence on dummy folders</string>
     <string name="probe_safety_title">Safe dummy-folder check</string>
-    <string name="probe_safety_body">Tests /data/user/0 ↔ TwinSpace CE vault, /data/user_de/0 ↔ TwinSpace DE vault, and /data/media/0/Android/data ↔ /data/media/0/.twinspace using empty dummy folders. Never touches real app data.</string>
+    <string name="probe_safety_body">Tests Safe Bind-Mount (/data/local/.twinspace_vault → Zygote namespaces) plus Stealth Rename dummy-folder moves. Never touches real app data.</string>
     <string name="probe_run_action">Run check</string>
     <string name="probe_copy_report">Copy report</string>
     <string name="probe_reboot_title">Reboot persistence check</string>

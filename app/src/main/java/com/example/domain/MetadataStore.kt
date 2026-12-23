@@ -10,19 +10,27 @@ class MetadataStore(
 ) {
 
     fun listManagedPackages(): List<String> {
-        val appsRoot = "${paths.ceVault}/apps"
-        val entries = fs.listDir(appsRoot) ?: return emptyList()
-        return entries
-            .filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidPackageName(it.name) }
-            .map { it.name }
-            .sorted()
+        val renameEntries = fs.listDir("${paths.ceVault}/apps")
+            ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidPackageName(it.name) }
+            ?.map { it.name } ?: emptyList()
+        val bindEntries = fs.listDir(paths.bindAppsRoot())
+            ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidPackageName(it.name) }
+            ?.map { it.name } ?: emptyList()
+        return (renameEntries + bindEntries).distinct().sorted()
     }
 
     fun read(pkg: String): AppMetadata? {
         val safePkg = Validators.validatePackageName(pkg)
+        val bindRaw = fs.readFileNoFollow(paths.bindMetaFile(safePkg), maxBytes = 256 * 1024)
+        if (bindRaw != null) {
+            val obj = SimpleJson.parseObject(bindRaw.decodeToString())
+            if (obj != null) {
+                parseAppMetadata(safePkg, obj, defaultMode = SwitchEngineMode.BIND_MOUNT)?.let { return it }
+            }
+        }
         val raw = fs.readFileNoFollow(paths.metaFile(safePkg), maxBytes = 256 * 1024) ?: return null
         val obj = SimpleJson.parseObject(raw.decodeToString()) ?: return null
-        return parseAppMetadata(safePkg, obj)
+        return parseAppMetadata(safePkg, obj, defaultMode = SwitchEngineMode.RENAME)
     }
 
     fun readOrRebuild(pkg: String): AppMetadata? {
@@ -35,13 +43,25 @@ class MetadataStore(
 
     fun write(meta: AppMetadata): Int {
         val safePkg = Validators.validatePackageName(meta.packageName)
-        val dir = paths.appDirCe(safePkg)
-        val mkRc = fs.mkdirsNoFollow(paths.slotsDirCe(safePkg), 0b111_000_000)
-        if (mkRc != FileSystem.ERR_OK) return mkRc
+        val targetMetaPath: String
+        val parentDirToSync: String
+
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            val mkRc = ensureBindTraversalDirs(safePkg)
+            if (mkRc != FileSystem.ERR_OK) return mkRc
+            targetMetaPath = paths.bindMetaFile(safePkg)
+            parentDirToSync = paths.bindAppDir(safePkg)
+        } else {
+            val mkRc = fs.mkdirsNoFollow(paths.slotsDirCe(safePkg), 0b111_000_000)
+            if (mkRc != FileSystem.ERR_OK) return mkRc
+            targetMetaPath = paths.metaFile(safePkg)
+            parentDirToSync = paths.appDirCe(safePkg)
+        }
 
         val json = linkedMapOf<String, Any?>(
             "version" to meta.version,
             "packageName" to safePkg,
+            "switchMode" to meta.switchMode.name,
             "activeSlotId" to meta.activeSlotId,
             "includeExternalByDefault" to meta.includeExternalByDefault,
             "slots" to meta.slots.map { slot ->
@@ -64,20 +84,92 @@ class MetadataStore(
             }
         )
         val bytes = SimpleJson.stringify(json).toByteArray(Charsets.UTF_8)
-        val rc = fs.writeFileAtomic(paths.metaFile(safePkg), bytes, 0b110_000_000)
+        val rc = fs.writeFileAtomic(targetMetaPath, bytes, 0b110_000_000)
         if (rc == FileSystem.ERR_OK) {
-            fs.fsyncDir(dir)
+            fs.fsyncDir(parentDirToSync)
         }
         return rc
     }
 
+    fun ensureBindTraversalDirs(pkg: String): Int {
+        val safePkg = Validators.validatePackageName(pkg)
+        val dirs = listOf(
+            paths.bindVault,
+            paths.bindAppsRoot(),
+            paths.bindAppDir(safePkg),
+            paths.bindSlotsDir(safePkg)
+        )
+        for (d in dirs) {
+            val st = fs.lstat(d)
+            if (st.isSymlink) return FileSystem.ERR_ELOOP
+            if (!st.exists) {
+                val rc = fs.mkdirsNoFollow(d, 0b111_001_001)
+                if (rc != FileSystem.ERR_OK && rc != FileSystem.ERR_EEXIST) return rc
+            }
+            fs.lchownNoFollow(d, 0, 0)
+            fs.chmodNoFollow(d, 0b111_001_001)
+        }
+        return FileSystem.ERR_OK
+    }
+
     /**
      * Reconstructs [AppMetadata] from the folders on disk when `meta.json` is missing/corrupt.
-     * Any parked slot folder present under `slots/` becomes a parked account; if `main` is not
-     * parked and live app data exists, `main` becomes active (otherwise the first missing slot).
+     * Supports both Safe Bind-Mount storage (`/data/local/.twinspace_vault`) and Stealth Rename storage.
      */
     fun rebuildFromFolders(pkg: String): AppMetadata? {
         val safePkg = Validators.validatePackageName(pkg)
+        val bindAppExists = fs.lstat(paths.bindAppDir(safePkg)).isDir
+        val bindSlotIds = fs.listDir(paths.bindSlotsDir(safePkg))
+            ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidSlotId(it.name) }
+            ?.map { it.name }
+            ?.distinct()
+            ?.sorted() ?: emptyList()
+
+        if (bindAppExists || bindSlotIds.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val allIds = bindSlotIds.toMutableList()
+            if ("main" !in allIds) allIds.add(0, "main")
+
+            val zygoteCeInode = fs.statInZygote(paths.liveCe(safePkg)).toInode()
+            val liveCeInode = fs.lstat(paths.liveCe(safePkg)).toInode()
+            val mountedSlot = allIds.firstOrNull { slotId ->
+                slotId != "main" &&
+                    zygoteCeInode != null &&
+                    zygoteCeInode == fs.lstat(paths.bindSlotCe(safePkg, slotId)).toInode()
+            }
+            val activeId = mountedSlot ?: "main"
+
+            val slots = allIds.mapIndexed { idx, slotId ->
+                val label = when (slotId) {
+                    "main" -> "Main"
+                    else -> "Account ${idx + 1}"
+                }
+                val color = AccountColor.entries[idx % AccountColor.entries.size].key
+                val cePath = if (slotId == "main") paths.liveCe(safePkg) else paths.bindSlotCe(safePkg, slotId)
+                val dePath = if (slotId == "main") paths.liveDe(safePkg) else paths.bindSlotDe(safePkg, slotId)
+                val extPath = if (slotId == "main") paths.liveExt(safePkg) else paths.bindSlotExt(safePkg, slotId)
+                AccountSlot(
+                    id = slotId,
+                    name = label,
+                    colorKey = color,
+                    isActive = slotId == activeId,
+                    includeExternal = fs.lstat(extPath).isDir,
+                    ceInode = if (slotId == "main") liveCeInode else fs.lstat(cePath).toInode(),
+                    deInode = fs.lstat(dePath).toInode(),
+                    extInode = fs.lstat(extPath).toInode(),
+                    createdAtMs = now,
+                    lastUsedAtMs = now
+                )
+            }
+            return AppMetadata(
+                packageName = safePkg,
+                activeSlotId = activeId,
+                includeExternalByDefault = slots.any { it.id != "main" && it.includeExternal },
+                slots = slots,
+                switchMode = SwitchEngineMode.BIND_MOUNT
+            )
+        }
+
         val appDirExists = fs.lstat(paths.appDirCe(safePkg)).isDir
         val ceSlots = fs.listDir(paths.slotsDirCe(safePkg))
             ?.filter { it.kind == FileSystem.EntryKind.DIR && Validators.isValidSlotId(it.name) }
@@ -138,14 +230,21 @@ class MetadataStore(
             packageName = safePkg,
             activeSlotId = activeId,
             includeExternalByDefault = extSlots.isNotEmpty(),
-            slots = slots
+            slots = slots,
+            switchMode = SwitchEngineMode.RENAME
         )
     }
 
-    private fun parseAppMetadata(pkg: String, obj: Map<String, Any?>): AppMetadata? = runCatching {
+    private fun parseAppMetadata(
+        pkg: String,
+        obj: Map<String, Any?>,
+        defaultMode: SwitchEngineMode
+    ): AppMetadata? = runCatching {
         val active = obj.optString("activeSlotId")
         Validators.validateSlotId(active)
         val extDefault = obj.optBoolean("includeExternalByDefault", false)
+        val modeName = obj.optString("switchMode", defaultMode.name)
+        val switchMode = runCatching { SwitchEngineMode.valueOf(modeName) }.getOrDefault(defaultMode)
         val slots = obj.optObjectList("slots").map { s ->
             val id = Validators.validateSlotId(s.optString("id"))
             AccountSlot(
@@ -172,7 +271,8 @@ class MetadataStore(
             packageName = pkg,
             activeSlotId = if (slots.any { it.id == active }) active else slots.first().id,
             includeExternalByDefault = extDefault,
-            slots = slots
+            slots = slots,
+            switchMode = switchMode
         )
     }.getOrNull()
 }

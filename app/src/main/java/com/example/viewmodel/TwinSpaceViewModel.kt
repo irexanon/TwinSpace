@@ -21,6 +21,7 @@ import com.example.domain.EngineResult
 import com.example.domain.InstalledAppSummary
 import com.example.domain.ManagedAppRecord
 import com.example.domain.ProbeGateState
+import com.example.domain.SwitchEngineMode
 import com.example.domain.SwitchStage
 import com.example.domain.TrashItem
 import com.example.domain.TreeOps
@@ -141,6 +142,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
+                TwinSpaceEngineProvider.defaultSwitchMode =
+                    SwitchEngineMode.entries.firstOrNull { it.name == prefs.switchEngineMode }
+                        ?: SwitchEngineMode.BIND_MOUNT
                 _uiState.update { state ->
                     val shouldLock = !state.preferencesLoaded && prefs.biometricLockEnabled
                     state.copy(
@@ -186,6 +190,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
+                        bundle.switchMachine.reconcileBindMounts()
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     } else {
                         _uiState.update {
@@ -225,6 +230,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
+                        bundle.switchMachine.reconcileBindMounts()
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     }
                 } catch (ce: CancellationException) {
@@ -262,6 +268,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val bundle = TwinSpaceEngineProvider.acquire(appContext)
                 if (bundle != null) {
                     _uiState.update { it.copy(rootServiceError = null) }
+                    bundle.switchMachine.reconcileBindMounts()
                     refreshAllInternal(bundle, refreshSizesInBackground = true)
                 } else if (_uiState.value.rootGranted) {
                     _uiState.update {
@@ -312,7 +319,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 includeExternalByDefault = meta.includeExternalByDefault,
                 isFrozen = pkg in disabled,
                 isRunning = pkg in running,
-                isNetBlocked = uid > 10000 && uid in blockedUids
+                isNetBlocked = uid > 10000 && uid in blockedUids,
+                switchMode = meta.switchMode
             )
         }.sortedBy { it.label.lowercase() }
 
@@ -347,9 +355,22 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             val updated = _uiState.value.sizeCache.toMutableMap()
             for (app in records) {
                 for (slot in app.slots) {
+                    if (app.switchMode == SwitchEngineMode.BIND_MOUNT && slot.id == "main" && app.activeSlotId != "main") {
+                        continue
+                    }
                     val isActive = slot.id == app.activeSlotId
-                    val cePath = if (isActive) bundle.paths.liveCe(app.packageName) else bundle.paths.slotCe(app.packageName, slot.id)
-                    val dePath = if (isActive) bundle.paths.liveDe(app.packageName) else bundle.paths.slotDe(app.packageName, slot.id)
+                    val cePath = when (app.switchMode) {
+                        SwitchEngineMode.BIND_MOUNT ->
+                            if (slot.id == "main") bundle.paths.liveCe(app.packageName) else bundle.paths.bindSlotCe(app.packageName, slot.id)
+                        SwitchEngineMode.RENAME ->
+                            if (isActive) bundle.paths.liveCe(app.packageName) else bundle.paths.slotCe(app.packageName, slot.id)
+                    }
+                    val dePath = when (app.switchMode) {
+                        SwitchEngineMode.BIND_MOUNT ->
+                            if (slot.id == "main") bundle.paths.liveDe(app.packageName) else bundle.paths.bindSlotDe(app.packageName, slot.id)
+                        SwitchEngineMode.RENAME ->
+                            if (isActive) bundle.paths.liveDe(app.packageName) else bundle.paths.slotDe(app.packageName, slot.id)
+                    }
                     val total = TreeOps.computeDirSize(bundle.fs, cePath) + TreeOps.computeDirSize(bundle.fs, dePath)
                     updated[SizeCacheStore.key(app.packageName, slot.id)] = total
                 }
@@ -444,7 +465,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 AdvancedAppTools.record(
                     "Compatibility probe",
                     report.allPairsPassed,
-                    "ce=${gate.cePassed} de=${gate.dePassed} ext=${gate.extPassed}"
+                    "bind=${gate.bindMountPassed} ce=${gate.cePassed} de=${gate.dePassed} ext=${gate.extPassed}"
                 )
                 _uiState.update {
                     it.copy(
@@ -532,9 +553,13 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 onDone?.invoke(false)
                 return@launch
             }
+            val selectedMode = SwitchEngineMode.entries
+                .firstOrNull { it.name == _uiState.value.preferences.switchEngineMode }
+                ?: SwitchEngineMode.BIND_MOUNT
             val res = bundle.switchMachine.enrollApp(
                 packageName = packageName,
-                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault
+                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault,
+                switchMode = selectedMode
             )
             handleEngineResult(res, successMsg = "Added app. Current login saved as Main.") {
                 refreshAllInternal(bundle, refreshSizesInBackground = true)
@@ -988,6 +1013,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             loadInstalledAppsInternal()
         }
     }
+    fun setSwitchEngineMode(mode: SwitchEngineMode) { viewModelScope.launch { prefsRepo.setSwitchEngineMode(mode) } }
     fun completeOnboarding() { viewModelScope.launch { prefsRepo.setOnboardingCompleted(true) } }
     fun dismissRecoveryBanner() { _uiState.update { it.copy(recoveryBanner = null) } }
     fun dismissError() { _uiState.update { it.copy(pendingError = null) } }
