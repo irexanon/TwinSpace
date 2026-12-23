@@ -89,7 +89,7 @@
     <string name="probe_entry_title">Rename &amp; vault probe</string>
     <string name="probe_entry_desc">Test safe folder moves and reboot persistence on empty dummy folders</string>
     <string name="probe_safety_title">Safe dummy-folder check</string>
-    <string name="probe_safety_body">Tests /data/user/0 ↔ /data/misc_ce/0/twinspace, /data/user_de/0 ↔ /data/misc_de/0/twinspace, and /data/media/0/Android/data ↔ /data/media/0/.twinspace using empty dummy folders. Never touches real app data or /data/adb/twinspace.</string>
+    <string name="probe_safety_body">Tests /data/user/0 ↔ /data/user/0/.twinspace_vault, /data/user_de/0 ↔ /data/misc_de/0/twinspace, and /data/media/0/Android/data ↔ /data/media/0/.twinspace using empty dummy folders. Never touches real app data or /data/adb/twinspace.</string>
     <string name="probe_run_action">Run check</string>
     <string name="probe_copy_report">Copy report</string>
     <string name="probe_reboot_title">Reboot persistence check</string>

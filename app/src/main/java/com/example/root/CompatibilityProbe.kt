@@ -3,6 +3,7 @@ package com.example.root
 import android.content.Context
 import android.os.Build
 import com.example.domain.ProbeGateState
+import com.example.domain.VaultPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -38,9 +39,9 @@ object CompatibilityProbe {
     private val CANDIDATE_PAIRS = listOf(
         CandidatePair(
             key = "ce",
-            title = "CE data (/data/user/0 ↔ /data/misc_ce/0/twinspace)",
-            appParent = "/data/user/0",
-            vaultParent = "/data/misc_ce/0/twinspace",
+            title = "CE data (/data/user/0 ↔ ${VaultPaths.DEFAULT.ceVault})",
+            appParent = VaultPaths.DEFAULT.liveCeRoot,
+            vaultParent = VaultPaths.DEFAULT.ceVault,
             chmodVaultPrivate = true
         ),
         CandidatePair(
@@ -870,6 +871,21 @@ object CompatibilityProbe {
         if (!f.exists()) return ProbeGateState()
         return runCatching {
             val obj = JSONObject(f.readText())
+            // If CE vault path changed (e.g., from /data/misc_ce/0/twinspace to /data/user/0/.twinspace_vault),
+            // invalidate the old CE & reboot verification so the new path is freshly verified before switching.
+            val storedCePath = obj.optString("ceVaultPath", "")
+            val pathMatches = storedCePath == VaultPaths.DEFAULT.ceVault
+            if (!pathMatches) {
+                return@runCatching ProbeGateState(
+                    dePassed = obj.optBoolean("dePassed", false),
+                    extPassed = obj.optBoolean("extPassed", false),
+                    exchangeSupportedDe = obj.optBoolean("exchangeSupportedDe", false),
+                    exchangeSupportedExt = obj.optBoolean("exchangeSupportedExt", false),
+                    deRebootOk = obj.optBoolean("deRebootOk", false),
+                    extRebootOk = obj.optBoolean("extRebootOk", false),
+                    failureSummary = "CE vault path updated to ${VaultPaths.DEFAULT.ceVault} — please run probe and reboot check."
+                )
+            }
             ProbeGateState(
                 cePassed = obj.optBoolean("cePassed", false),
                 dePassed = obj.optBoolean("dePassed", false),
@@ -891,6 +907,7 @@ object CompatibilityProbe {
         val dir = context.noBackupFilesDir
         if (!dir.exists()) dir.mkdirs()
         val json = JSONObject().apply {
+            put("ceVaultPath", VaultPaths.DEFAULT.ceVault)
             put("cePassed", gate.cePassed)
             put("dePassed", gate.dePassed)
             put("extPassed", gate.extPassed)
