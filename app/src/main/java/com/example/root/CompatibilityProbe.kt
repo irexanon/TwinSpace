@@ -82,13 +82,17 @@ object CompatibilityProbe {
         val mounts = service.mountSummary
         val androidVer = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
-        val pairReports = CANDIDATE_PAIRS.map { pair ->
+        val renamePairReports = CANDIDATE_PAIRS.map { pair ->
             probePair(service, pair)
         }
+        val (bindPairReport, bindExtPassed) = probeBindMountPair(context, service)
+        val pairReports = listOf(bindPairReport) + renamePairReports
 
         val existingRebootVerify = loadRebootState(context)?.let { state ->
             verifyRebootCheckInternal(service, state)
         }
+
+        val bindMountPassed = bindPairReport.overallStatus == ProbeStatus.PASS
 
         val report = CompatibilityProbeReport(
             timestampMs = System.currentTimeMillis(),
@@ -101,7 +105,9 @@ object CompatibilityProbe {
             bootId = bootId,
             mountSummary = mounts,
             pairs = pairReports,
-            rebootVerify = existingRebootVerify
+            rebootVerify = existingRebootVerify,
+            bindMountPassed = bindMountPassed,
+            bindMountExtPassed = bindExtPassed
         )
         saveProbeGateFromReport(context, report)
         report
@@ -624,6 +630,7 @@ object CompatibilityProbe {
                 )
             }
             val expectedParents = mapOf(
+                "bind" to VaultPaths.DEFAULT.bindVault,
                 "ce" to VaultPaths.DEFAULT.ceVault,
                 "de" to VaultPaths.DEFAULT.deVault,
                 "ext" to VaultPaths.DEFAULT.extVault
@@ -691,17 +698,28 @@ object CompatibilityProbe {
         val entries = mutableListOf<RebootSentinelEntry>()
         val errors = mutableListOf<String>()
 
-        for (pair in CANDIDATE_PAIRS) {
+        val rebootTargets = listOf(
+            CandidatePair(
+                key = "bind",
+                title = "Safe Bind-Mount Vault (${VaultPaths.DEFAULT.bindVault})",
+                appParent = VaultPaths.DEFAULT.liveCeRoot,
+                vaultParent = VaultPaths.DEFAULT.bindVault,
+                chmodVaultPrivate = false
+            )
+        ) + CANDIDATE_PAIRS
+
+        for (pair in rebootTargets) {
             var createdParent = false
             val parentStat = statOf(service, pair.vaultParent)
+            val parentMode = if (pair.chmodVaultPrivate) 0b111_000_000 else 0b111_001_001
             if (!parentStat.exists) {
-                val mkParent = service.mkdirSingle(pair.vaultParent, 0b111_000_000)
+                val mkParent = service.mkdirSingle(pair.vaultParent, parentMode)
                 if (mkParent != 0) {
                     errors += "${pair.key}: mkdir ${pair.vaultParent} failed (${service.getErrnoName(mkParent)})"
                     continue
                 }
                 createdParent = true
-                if (pair.chmodVaultPrivate) service.chmodNoFollow(pair.vaultParent, 0b111_000_000)
+                service.chmodNoFollow(pair.vaultParent, parentMode)
                 service.fsyncDir(pair.vaultParent)
             } else if (parentStat.isSymlink) {
                 errors += "${pair.key}: parent is a symlink"
@@ -892,13 +910,18 @@ object CompatibilityProbe {
             // package-owned vault location is freshly probed and reboot-verified before switching.
             val storedCePath = obj.optString("ceVaultPath", "")
             val storedDePath = obj.optString("deVaultPath", "")
+            val storedBindPath = obj.optString("bindVaultPath", "")
             val pathMatches = storedCePath == VaultPaths.DEFAULT.ceVault &&
                 storedDePath == VaultPaths.DEFAULT.deVault
+            val bindPathMatches = storedBindPath == VaultPaths.DEFAULT.bindVault
             if (!pathMatches) {
                 return@runCatching ProbeGateState(
                     extPassed = obj.optBoolean("extPassed", false),
                     exchangeSupportedExt = obj.optBoolean("exchangeSupportedExt", false),
                     extRebootOk = obj.optBoolean("extRebootOk", false),
+                    bindMountPassed = if (bindPathMatches) obj.optBoolean("bindMountPassed", false) else false,
+                    bindMountExtPassed = if (bindPathMatches) obj.optBoolean("bindMountExtPassed", false) else false,
+                    bindRebootOk = if (bindPathMatches) obj.optBoolean("bindRebootOk", false) else false,
                     failureSummary = "Vault storage moved inside TwinSpace's private folder so Android won't wipe it on reboot — run the check and reboot verify once."
                 )
             }
@@ -913,6 +936,9 @@ object CompatibilityProbe {
                 ceRebootOk = obj.optBoolean("ceRebootOk", false),
                 deRebootOk = obj.optBoolean("deRebootOk", false),
                 extRebootOk = obj.optBoolean("extRebootOk", false),
+                bindMountPassed = if (bindPathMatches) obj.optBoolean("bindMountPassed", false) else false,
+                bindMountExtPassed = if (bindPathMatches) obj.optBoolean("bindMountExtPassed", false) else false,
+                bindRebootOk = if (bindPathMatches) obj.optBoolean("bindRebootOk", false) else false,
                 checkedAtMs = obj.optLong("checkedAtMs", 0L),
                 failureSummary = obj.optString("failureSummary", "")
             )
@@ -925,6 +951,7 @@ object CompatibilityProbe {
         val json = JSONObject().apply {
             put("ceVaultPath", VaultPaths.DEFAULT.ceVault)
             put("deVaultPath", VaultPaths.DEFAULT.deVault)
+            put("bindVaultPath", VaultPaths.DEFAULT.bindVault)
             put("cePassed", gate.cePassed)
             put("dePassed", gate.dePassed)
             put("extPassed", gate.extPassed)
@@ -935,6 +962,9 @@ object CompatibilityProbe {
             put("ceRebootOk", gate.ceRebootOk)
             put("deRebootOk", gate.deRebootOk)
             put("extRebootOk", gate.extRebootOk)
+            put("bindMountPassed", gate.bindMountPassed)
+            put("bindMountExtPassed", gate.bindMountExtPassed)
+            put("bindRebootOk", gate.bindRebootOk)
             put("checkedAtMs", gate.checkedAtMs)
             put("failureSummary", gate.failureSummary)
         }.toString(2)
@@ -953,10 +983,13 @@ object CompatibilityProbe {
         val cePair = report.pairs.firstOrNull { it.key == "ce" }
         val dePair = report.pairs.firstOrNull { it.key == "de" }
         val extPair = report.pairs.firstOrNull { it.key == "ext" }
+        val bindPair = report.pairs.firstOrNull { it.key == "bind" }
 
         val cePassed = cePair != null && cePair.sameDevice && cePair.plainRenameOk && cePair.noReplaceOk && cePair.cleanupOk
         val dePassed = dePair != null && dePair.sameDevice && dePair.plainRenameOk && dePair.noReplaceOk && dePair.cleanupOk
         val extPassed = extPair != null && extPair.sameDevice && extPair.plainRenameOk && extPair.noReplaceOk && extPair.cleanupOk
+        val bindPassed = report.bindMountPassed
+        val bindExtPassed = report.bindMountExtPassed
 
         val rv = report.rebootVerify
         val rebootVerified = if (rv != null && rv.didReboot) true else existing.rebootVerified
@@ -975,8 +1008,14 @@ object CompatibilityProbe {
         } else {
             existing.extRebootOk
         }
+        val bindRebootOk = if (rv != null && rv.didReboot) {
+            rv.entries.firstOrNull { it.key == "bind" }?.status == ProbeStatus.PASS
+        } else {
+            existing.bindRebootOk
+        }
 
         val failures = buildList {
+            if (!bindPassed) add("BIND: ${bindPair?.failureReason ?: "failed"}")
             if (!cePassed) add("CE: ${cePair?.failureReason ?: "failed"}")
             if (!dePassed) add("DE: ${dePair?.failureReason ?: "failed"}")
             if (!extPassed) add("EXT: ${extPair?.failureReason ?: "failed"}")
@@ -995,6 +1034,9 @@ object CompatibilityProbe {
                 ceRebootOk = ceRebootOk,
                 deRebootOk = deRebootOk,
                 extRebootOk = extRebootOk,
+                bindMountPassed = bindPassed,
+                bindMountExtPassed = bindExtPassed,
+                bindRebootOk = bindRebootOk,
                 checkedAtMs = report.timestampMs,
                 failureSummary = failures
             )
@@ -1004,10 +1046,12 @@ object CompatibilityProbe {
     private fun updateProbeGateWithReboot(context: Context, rv: RebootVerifyReport) {
         val existing = loadProbeGate(context)
         if (!rv.didReboot) return
+        val bindRebootOk = rv.entries.firstOrNull { it.key == "bind" }?.status == ProbeStatus.PASS
         val ceRebootOk = rv.entries.firstOrNull { it.key == "ce" }?.status == ProbeStatus.PASS
         val deRebootOk = rv.entries.firstOrNull { it.key == "de" }?.status == ProbeStatus.PASS
         val extRebootOk = rv.entries.firstOrNull { it.key == "ext" }?.status == ProbeStatus.PASS
         val failures = buildList {
+            if (!bindRebootOk) add("BIND reboot: ${rv.entries.firstOrNull { it.key == "bind" }?.detail ?: "missing"}")
             if (!ceRebootOk) add("CE reboot: ${rv.entries.firstOrNull { it.key == "ce" }?.detail ?: "missing"}")
             if (!deRebootOk) add("DE reboot: ${rv.entries.firstOrNull { it.key == "de" }?.detail ?: "missing"}")
             if (!extRebootOk) add("EXT reboot: ${rv.entries.firstOrNull { it.key == "ext" }?.detail ?: "missing"}")
@@ -1020,10 +1064,211 @@ object CompatibilityProbe {
                 ceRebootOk = ceRebootOk,
                 deRebootOk = deRebootOk,
                 extRebootOk = extRebootOk,
+                bindRebootOk = bindRebootOk,
                 checkedAtMs = rv.checkedAtMs,
                 failureSummary = failures.ifBlank { existing.failureSummary }
             )
         )
+    }
+
+    private fun probeBindMountPair(context: Context, service: ITwinSpaceRoot): Pair<ProbePairReport, Boolean> {
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(10)
+        val srcParent = VaultPaths.DEFAULT.bindVault
+        val tgtParent = context.noBackupFilesDir.absolutePath
+        val steps = mutableListOf<ProbeStepResult>()
+        val createdFiles = mutableListOf<String>()
+        val createdDirs = mutableListOf<String>()
+        var createdSrcParent = false
+        var createdExtParent = false
+
+        var srcParentStat = statOf(service, srcParent)
+        var tgtParentStat = statOf(service, tgtParent)
+
+        fun buildParentInfo(label: String, path: String, created: Boolean, stat: StatSnapshot): ParentInfo {
+            val fs = if (stat.exists) fsTypeOf(service, path) else "unavailable"
+            val ctx = if (stat.exists) service.getSelinuxContext(path).ifBlank { "(none)" } else "(none)"
+            return ParentInfo(
+                label = label,
+                path = path,
+                createdByProbe = created,
+                stat = stat,
+                fsType = fs,
+                selinuxContext = ctx
+            )
+        }
+
+        fun cleanupAll(mountedTgt: String?, extMountedTgt: String?): Pair<Boolean, String> {
+            val issues = mutableListOf<String>()
+            if (mountedTgt != null) service.unmountNamespaces(mountedTgt, false, false)
+            if (extMountedTgt != null) service.unmountNamespaces(extMountedTgt, false, true)
+            for (f in createdFiles.asReversed()) {
+                val st = statOf(service, f)
+                if (st.exists) {
+                    val rc = service.unlinkFile(f)
+                    if (rc != 0) issues += "unlink $f: ${service.getErrnoName(rc)}"
+                }
+            }
+            for (d in createdDirs.asReversed()) {
+                val st = statOf(service, d)
+                if (st.exists) {
+                    val rc = service.rmdirEmpty(d)
+                    if (rc != 0) issues += "rmdir $d: ${service.getErrnoName(rc)}"
+                }
+            }
+            if (createdSrcParent && service.countDirEntries(srcParent) == 0) {
+                val rc = service.rmdirEmpty(srcParent)
+                if (rc != 0) issues += "rmdir $srcParent: ${service.getErrnoName(rc)}"
+            }
+            if (createdExtParent && service.countDirEntries(VaultPaths.DEFAULT.extVault) == 0) {
+                val rc = service.rmdirEmpty(VaultPaths.DEFAULT.extVault)
+                if (rc != 0) issues += "rmdir ${VaultPaths.DEFAULT.extVault}: ${service.getErrnoName(rc)}"
+            }
+            return if (issues.isEmpty()) true to "All bind-mount dummy folders unmounted and removed cleanly."
+            else false to issues.joinToString("; ")
+        }
+
+        if (!srcParentStat.exists) {
+            val mkErr = service.mkdirSingle(srcParent, 0b111_001_001)
+            if (mkErr != 0) {
+                val reason = "Cannot create bind vault $srcParent: ${service.getErrnoName(mkErr)}"
+                steps += ProbeStepResult("bind_mkdir_parent", "Create bind vault parent", srcParent, "mkdir(0711)", ProbeStatus.FAIL, mkErr, service.getErrnoName(mkErr), detail = reason)
+                val (cleanOk, cleanDetail) = cleanupAll(null, null)
+                return ProbePairReport("bind", "Safe Bind-Mount ($srcParent → Zygote)", buildParentInfo("Bind target parent", tgtParent, false, tgtParentStat), buildParentInfo("Bind vault parent", srcParent, false, srcParentStat), sameDevice = false, plainRenameOk = false, noReplaceOk = false, exchangeOk = false, cleanupOk = cleanOk, cleanupDetail = cleanDetail, overallStatus = ProbeStatus.FAIL, failureReason = reason, steps = steps) to false
+            }
+            createdSrcParent = true
+            service.lchownNoFollow(srcParent, 0, 0)
+            service.chmodNoFollow(srcParent, 0b111_001_001)
+            service.fsyncDir(srcParent)
+            srcParentStat = statOf(service, srcParent)
+        }
+        tgtParentStat = statOf(service, tgtParent)
+
+        if (srcParentStat.isSymlink || !tgtParentStat.exists || tgtParentStat.isSymlink) {
+            val reason = "Bind vault or target parent invalid (symlink or missing)"
+            val (cleanOk, cleanDetail) = cleanupAll(null, null)
+            return ProbePairReport("bind", "Safe Bind-Mount ($srcParent → Zygote)", buildParentInfo("Bind target parent", tgtParent, false, tgtParentStat), buildParentInfo("Bind vault parent", srcParent, createdSrcParent, srcParentStat), sameDevice = false, plainRenameOk = false, noReplaceOk = false, exchangeOk = false, cleanupOk = cleanOk, cleanupDetail = cleanDetail, overallStatus = ProbeStatus.FAIL, failureReason = reason, steps = steps) to false
+        }
+
+        val srcDummy = "$srcParent/.twinspace_bind_src_$nonce"
+        val tgtDummy = "$tgtParent/.twinspace_bind_tgt_$nonce"
+        val srcFile = "$srcDummy/marker.txt"
+        val tgtFile = "$tgtDummy/marker.txt"
+        val mkSrc = service.mkdirSingle(srcDummy, 0b111_000_000)
+        val mkTgt = service.mkdirSingle(tgtDummy, 0b111_000_000)
+        if (mkSrc == 0) createdDirs += srcDummy
+        if (mkTgt == 0) createdDirs += tgtDummy
+        val wfSrc = if (mkSrc == 0) service.createFileExclusive(srcFile, "SRC_$nonce".toByteArray(), 0b110_000_000) else mkSrc
+        val wfTgt = if (mkTgt == 0) service.createFileExclusive(tgtFile, "TGT_$nonce".toByteArray(), 0b110_000_000) else mkTgt
+        if (wfSrc == 0) createdFiles += srcFile
+        if (wfTgt == 0) createdFiles += tgtFile
+
+        if (mkSrc != 0 || mkTgt != 0 || wfSrc != 0 || wfTgt != 0) {
+            val reason = "Could not create bind dummy dirs/files (mkSrc=$mkSrc mkTgt=$mkTgt wfSrc=$wfSrc wfTgt=$wfTgt)"
+            val (cleanOk, cleanDetail) = cleanupAll(null, null)
+            return ProbePairReport("bind", "Safe Bind-Mount ($srcParent → Zygote)", buildParentInfo("Bind target parent", tgtParent, false, tgtParentStat), buildParentInfo("Bind vault parent", srcParent, createdSrcParent, srcParentStat), sameDevice = false, plainRenameOk = false, noReplaceOk = false, exchangeOk = false, cleanupOk = cleanOk, cleanupDetail = cleanDetail, overallStatus = ProbeStatus.FAIL, failureReason = reason, steps = steps) to false
+        }
+
+        val srcStat = statOf(service, srcDummy)
+        val tgtStat = statOf(service, tgtDummy)
+        val mRc = service.bindMountNamespaces(srcDummy, tgtDummy, false, false)
+        val zygAfterMountRaw = service.statInZygote(tgtDummy)
+        val zygMountErr = zygAfterMountRaw.getOrElse(0) { NativeFs.ERRNO_EINVAL.toLong() }.toInt()
+        val zygMountDev = zygAfterMountRaw.getOrElse(1) { 0L }
+        val zygMountIno = zygAfterMountRaw.getOrElse(2) { 0L }
+        val mountOk = mRc == 0 && zygMountErr == 0 && zygMountDev == srcStat.dev && zygMountIno == srcStat.ino
+        steps += ProbeStepResult(
+            id = "bind_zygote_mount",
+            title = "Bind-mount into Zygote namespaces",
+            direction = "$srcParent → Zygote",
+            operation = "setns + mount(MS_BIND)",
+            status = if (mountOk) ProbeStatus.PASS else ProbeStatus.FAIL,
+            errno = if (mRc != 0) mRc else zygMountErr,
+            errnoName = if (mountOk) "OK" else service.getErrnoName(if (mRc != 0) mRc else zygMountErr),
+            srcBeforeDev = srcStat.dev,
+            srcBeforeIno = srcStat.ino,
+            dstAfterDev = if (zygMountErr == 0) zygMountDev else null,
+            dstAfterIno = if (zygMountErr == 0) zygMountIno else null,
+            detail = if (mountOk) "Zygote namespace sees source dev+inode" else "Mount mismatch (rc=$mRc, zygIno=$zygMountIno expected=${srcStat.ino})"
+        )
+
+        val uRc = service.unmountNamespaces(tgtDummy, false, false)
+        val zygAfterUnmountRaw = service.statInZygote(tgtDummy)
+        val zygUnErr = zygAfterUnmountRaw.getOrElse(0) { NativeFs.ERRNO_EINVAL.toLong() }.toInt()
+        val zygUnDev = zygAfterUnmountRaw.getOrElse(1) { 0L }
+        val zygUnIno = zygAfterUnmountRaw.getOrElse(2) { 0L }
+        val unmountOk = uRc == 0 && zygUnErr == 0 && zygUnDev == tgtStat.dev && zygUnIno == tgtStat.ino
+        steps += ProbeStepResult(
+            id = "bind_zygote_unmount",
+            title = "Unmount back to original folder",
+            direction = "Zygote → Main",
+            operation = "setns + umount2",
+            status = if (unmountOk) ProbeStatus.PASS else ProbeStatus.FAIL,
+            errno = if (uRc != 0) uRc else zygUnErr,
+            errnoName = if (unmountOk) "OK" else service.getErrnoName(if (uRc != 0) uRc else zygUnErr),
+            srcBeforeDev = tgtStat.dev,
+            srcBeforeIno = tgtStat.ino,
+            dstAfterDev = if (zygUnErr == 0) zygUnDev else null,
+            dstAfterIno = if (zygUnErr == 0) zygUnIno else null,
+            detail = if (unmountOk) "Zygote reverted cleanly to original inode" else "Unmount mismatch (rc=$uRc, zygIno=$zygUnIno expected=${tgtStat.ino})"
+        )
+
+        // Optional external bind-mount check (Android/data)
+        var bindExtOk = false
+        val extLiveStat = statOf(service, VaultPaths.DEFAULT.liveExtRoot)
+        if (extLiveStat.exists && !extLiveStat.isSymlink) {
+            val extParentStat = statOf(service, VaultPaths.DEFAULT.extVault)
+            if (!extParentStat.exists) {
+                if (service.mkdirSingle(VaultPaths.DEFAULT.extVault, 0b111_000_000) == 0) {
+                    createdExtParent = true
+                }
+            }
+            val extSrc = "${VaultPaths.DEFAULT.extVault}/.twinspace_bind_ext_src_$nonce"
+            val extTgt = "${VaultPaths.DEFAULT.liveExtRoot}/.twinspace_bind_ext_tgt_$nonce"
+            if (service.mkdirSingle(extSrc, 0b111_111_001) == 0) createdDirs += extSrc
+            if (service.mkdirSingle(extTgt, 0b111_111_001) == 0) createdDirs += extTgt
+            val extSrcSt = statOf(service, extSrc)
+            val extTgtSt = statOf(service, extTgt)
+            if (extSrcSt.exists && !extSrcSt.isSymlink && extTgtSt.exists && !extTgtSt.isSymlink) {
+                val emRc = service.bindMountNamespaces(extSrc, extTgt, false, true)
+                val euRc = service.unmountNamespaces(extTgt, false, true)
+                bindExtOk = emRc == 0 && euRc == 0
+                steps += ProbeStepResult(
+                    id = "bind_ext_mount",
+                    title = "Optional external bind-mount (Android/data)",
+                    direction = "extVault → MediaProvider/vold",
+                    operation = "setns + mount(MS_BIND)",
+                    status = if (bindExtOk) ProbeStatus.PASS else ProbeStatus.SKIPPED,
+                    errno = emRc,
+                    errnoName = service.getErrnoName(emRc),
+                    detail = if (bindExtOk) "External bind-mount + unmount succeeded" else "External bind-mount unavailable (${service.getErrnoName(emRc)}); CE/DE switching still works"
+                )
+            }
+        }
+
+        val (cleanOk, cleanDetail) = cleanupAll(tgtDummy, "${VaultPaths.DEFAULT.liveExtRoot}/.twinspace_bind_ext_tgt_$nonce")
+        val overallPass = mountOk && unmountOk && cleanOk
+        val failureReason = when {
+            !mountOk -> "Bind-mount did not propagate into Zygote namespaces"
+            !unmountOk -> "Unmount did not revert Zygote namespaces cleanly"
+            !cleanOk -> "Cleanup incomplete: $cleanDetail"
+            else -> null
+        }
+
+        return ProbePairReport(
+            key = "bind",
+            title = "Safe Bind-Mount ($srcParent → Zygote)",
+            appParent = buildParentInfo("App parent", tgtParent, false, tgtParentStat),
+            vaultParent = buildParentInfo("Bind vault", srcParent, createdSrcParent, srcParentStat),
+            sameDevice = true,
+            plainRenameOk = mountOk,
+            noReplaceOk = unmountOk,
+            exchangeOk = bindExtOk,
+            cleanupOk = cleanOk,
+            cleanupDetail = cleanDetail,
+            overallStatus = if (overallPass) ProbeStatus.PASS else ProbeStatus.FAIL,
+            failureReason = failureReason,
+            steps = steps
+        ) to bindExtOk
     }
 
     // ---- Plain-text Copyable Report ----
@@ -1055,7 +1300,11 @@ object CompatibilityProbe {
             pair.failureReason?.let { appendLine("  Reason: $it") }
             appendLine("  App parent:   ${pair.appParent.path} | dev=${pair.appParent.stat.dev} ino=${pair.appParent.stat.ino} mode=${pair.appParent.stat.modeOctal} uid=${pair.appParent.stat.uid}:${pair.appParent.stat.gid} fs=${pair.appParent.fsType} ctx=${pair.appParent.selinuxContext}")
             appendLine("  Vault parent: ${pair.vaultParent.path} | dev=${pair.vaultParent.stat.dev} ino=${pair.vaultParent.stat.ino} mode=${pair.vaultParent.stat.modeOctal} uid=${pair.vaultParent.stat.uid}:${pair.vaultParent.stat.gid} fs=${pair.vaultParent.fsType} ctx=${pair.vaultParent.selinuxContext} (createdByProbe=${pair.vaultParent.createdByProbe})")
-            appendLine("  Flags: sameDev=${pair.sameDevice} plain=${pair.plainRenameOk} noReplace=${pair.noReplaceOk} exchange=${pair.exchangeOk} cleanup=${pair.cleanupOk}")
+            if (pair.key == "bind") {
+                appendLine("  Flags: mountZygote=${pair.plainRenameOk} unmountZygote=${pair.noReplaceOk} extBind=${pair.exchangeOk} cleanup=${pair.cleanupOk}")
+            } else {
+                appendLine("  Flags: sameDev=${pair.sameDevice} plain=${pair.plainRenameOk} noReplace=${pair.noReplaceOk} exchange=${pair.exchangeOk} cleanup=${pair.cleanupOk}")
+            }
             for (s in pair.steps) {
                 val devIno = buildString {
                     if (s.srcBeforeDev != null && s.srcBeforeIno != null) {

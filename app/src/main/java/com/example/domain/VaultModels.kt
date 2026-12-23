@@ -42,12 +42,18 @@ data class AccountSlot(
     val lastUsedAtMs: Long = 0L
 )
 
+enum class SwitchEngineMode {
+    BIND_MOUNT,
+    RENAME
+}
+
 data class AppMetadata(
     val version: Int = 2,
     val packageName: String,
     val activeSlotId: String,
     val includeExternalByDefault: Boolean,
-    val slots: List<AccountSlot>
+    val slots: List<AccountSlot>,
+    val switchMode: SwitchEngineMode = SwitchEngineMode.RENAME
 )
 
 data class ManagedAppRecord(
@@ -60,7 +66,8 @@ data class ManagedAppRecord(
     val includeExternalByDefault: Boolean,
     val isFrozen: Boolean = false,
     val isRunning: Boolean = false,
-    val isNetBlocked: Boolean = false
+    val isNetBlocked: Boolean = false,
+    val switchMode: SwitchEngineMode = SwitchEngineMode.RENAME
 ) {
     val activeSlot: AccountSlot? get() = slots.firstOrNull { it.id == activeSlotId }
 }
@@ -119,6 +126,7 @@ data class JournalEntry(
     val quarantinedCeTrashId: String = "",
     val quarantinedDeTrashId: String = "",
     val quarantinedExtTrashId: String = "",
+    val switchMode: SwitchEngineMode = SwitchEngineMode.RENAME,
     val startedAtMs: Long = 0L,
     val lastError: String = ""
 )
@@ -141,7 +149,8 @@ data class TrashItem(
     val hasExt: Boolean,
     val sizeBytes: Long,
     val createdAtMs: Long,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    val isBindVault: Boolean = false
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() >= expiresAtMs
 }
@@ -157,19 +166,69 @@ data class ProbeGateState(
     val ceRebootOk: Boolean = false,
     val deRebootOk: Boolean = false,
     val extRebootOk: Boolean = false,
+    val bindMountPassed: Boolean = false,
+    val bindMountExtPassed: Boolean = false,
+    val bindRebootOk: Boolean = false,
     val checkedAtMs: Long = 0L,
     val failureSummary: String = ""
 ) {
-    val canMutateAccounts: Boolean
+    val canMutateRename: Boolean
         get() = cePassed && dePassed && rebootVerified && ceRebootOk && deRebootOk
 
+    val canUseBindMount: Boolean
+        get() = bindMountPassed && rebootVerified && bindRebootOk
+
+    val canMutateAccounts: Boolean
+        get() = canUseBindMount || canMutateRename
+
+    val canIsolateExternalRename: Boolean
+        get() = canMutateRename && extPassed && extRebootOk
+
+    val canIsolateExternalBindMount: Boolean
+        get() = canUseBindMount && bindMountExtPassed && extRebootOk
+
     val canIsolateExternal: Boolean
-        get() = canMutateAccounts && extPassed && extRebootOk
+        get() = canIsolateExternalBindMount || canIsolateExternalRename
+
+    fun canMutateFor(mode: SwitchEngineMode): Boolean = when (mode) {
+        SwitchEngineMode.BIND_MOUNT -> canUseBindMount
+        SwitchEngineMode.RENAME -> canMutateRename
+    }
+
+    fun canIsolateExternalFor(mode: SwitchEngineMode): Boolean = when (mode) {
+        SwitchEngineMode.BIND_MOUNT -> canIsolateExternalBindMount
+        SwitchEngineMode.RENAME -> canIsolateExternalRename
+    }
+
+    fun blockReasonFor(mode: SwitchEngineMode): String? = when (mode) {
+        SwitchEngineMode.BIND_MOUNT -> when {
+            canUseBindMount -> null
+            !bindMountPassed ->
+                "Safe Bind-Mount namespace check has not passed yet. Run the compatibility check before switching."
+            !rebootVerified || !bindRebootOk ->
+                "Reboot persistence check for Safe Bind-Mount storage is required before switching."
+            else -> failureSummary.ifBlank { "Compatibility check required." }
+        }
+        SwitchEngineMode.RENAME -> when {
+            canMutateRename -> null
+            !cePassed && !dePassed ->
+                "Compatibility check has not passed yet. Run the check and reboot test before making changes."
+            !cePassed ->
+                "Main app data location failed the rename check. Account switching stays blocked."
+            !dePassed ->
+                "Device-protected app data location failed the rename check. Account switching stays blocked."
+            !rebootVerified || !ceRebootOk || !deRebootOk ->
+                "Reboot persistence check is required before changing accounts."
+            else -> failureSummary.ifBlank { "Compatibility check required." }
+        }
+    }
 
     fun blockReason(): String? = when {
         canMutateAccounts -> null
-        !cePassed && !dePassed ->
+        !cePassed && !dePassed && !bindMountPassed ->
             "Compatibility check has not passed yet. Run the check and reboot test before making changes."
+        bindMountPassed && (!rebootVerified || !bindRebootOk) ->
+            "Reboot persistence check is required before changing accounts."
         !cePassed ->
             "Main app data location failed the rename check. Account switching stays blocked."
         !dePassed ->

@@ -35,15 +35,46 @@ class SwitchStateMachine(
         EngineResult.Ok(report)
     }
 
+    suspend fun reconcileBindMounts(): EngineResult<Int> = globalLock.withLock {
+        val guard = recoveryEngine.ensureSafeToProceed()
+        if (guard is EngineResult.Err) return@withLock guard
+        var reconciled = 0
+        for (pkg in metadataStore.listManagedPackages()) {
+            val meta = metadataStore.read(pkg) ?: continue
+            if (meta.switchMode != SwitchEngineMode.BIND_MOUNT) continue
+            val liveCe = paths.liveCe(pkg)
+            val zygoteSt = fs.statInZygote(liveCe)
+            if (zygoteSt.errno != FileSystem.ERR_OK) continue
+            val zygoteInode = zygoteSt.toInode()
+            val matchedSecondary = meta.slots.firstOrNull { slot ->
+                slot.id != "main" &&
+                    zygoteInode != null &&
+                    fs.lstat(paths.bindSlotCe(pkg, slot.id)).toInode() == zygoteInode
+            }?.id
+            val actualActiveId = matchedSecondary ?: "main"
+            if (meta.activeSlotId != actualActiveId) {
+                val updated = meta.copy(
+                    activeSlotId = actualActiveId,
+                    slots = meta.slots.map { it.copy(isActive = it.id == actualActiveId) }
+                )
+                if (metadataStore.write(updated) == FileSystem.ERR_OK) {
+                    reconciled++
+                }
+            }
+        }
+        EngineResult.Ok(reconciled)
+    }
+
     suspend fun enrollApp(
         packageName: String,
-        includeExternalDefault: Boolean
+        includeExternalDefault: Boolean,
+        switchMode: SwitchEngineMode = SwitchEngineMode.RENAME
     ): EngineResult<AppMetadata> = globalLock.withLock {
         val safePkg = runCatching { Validators.validatePackageName(packageName) }
             .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick an installed app from the list.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
+        gate.blockReasonFor(switchMode)?.let { reason ->
             return@withLock EngineResult.Err("Compatibility check required", reason, "Open Settings → Diagnostics to run the check.")
         }
 
@@ -59,7 +90,7 @@ class SwitchStateMachine(
             return@withLock EngineResult.Err("App not installed", "$safePkg was not found on this device.", "Install the app and try again.")
         }
 
-        val allowExt = includeExternalDefault && gate.canIsolateExternal
+        val allowExt = includeExternalDefault && gate.canIsolateExternalFor(switchMode)
         val now = clockMs()
         val mainSlot = AccountSlot(
             id = "main",
@@ -81,13 +112,14 @@ class SwitchStateMachine(
             packageName = safePkg,
             activeSlotId = mainSlot.id,
             includeExternalByDefault = allowExt,
-            slots = listOf(mainSlot)
+            slots = listOf(mainSlot),
+            switchMode = switchMode
         )
         val rc = metadataStore.write(meta)
         if (rc != FileSystem.ERR_OK) {
             return@withLock EngineResult.Err("Could not save app", fs.errnoName(rc), "Check root permissions and free storage.", rc)
         }
-        val warning = if (includeExternalDefault && !gate.canIsolateExternal) {
+        val warning = if (includeExternalDefault && !gate.canIsolateExternalFor(switchMode)) {
             "External app files are not isolated because the external check did not pass."
         } else null
         EngineResult.Ok(meta, warning = warning)
@@ -103,7 +135,8 @@ class SwitchStateMachine(
             .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick an installed app.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
+        if (!gate.canMutateAccounts) {
+            val reason = gate.blockReason().orEmpty()
             return@withLock EngineResult.Err("Compatibility check required", reason, "Run the compatibility check first.")
         }
 
@@ -112,10 +145,13 @@ class SwitchStateMachine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not added", "Add $safePkg to TwinSpace first.", "Go to Add app.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock EngineResult.Err("Compatibility check required", reason, "Run the compatibility check first.")
+        }
 
         val slotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
         val cleanName = Validators.sanitizeDisplayName(displayName, "Account ${meta.slots.size + 1}")
-        val allowExt = includeExternal && gate.canIsolateExternal
+        val allowExt = includeExternal && gate.canIsolateExternalFor(meta.switchMode)
         val now = clockMs()
         val newSlot = AccountSlot(
             id = slotId,
@@ -132,7 +168,7 @@ class SwitchStateMachine(
         if (rc != FileSystem.ERR_OK) {
             return@withLock EngineResult.Err("Could not create account", fs.errnoName(rc), "Check root access and storage.", rc)
         }
-        val warning = if (includeExternal && !gate.canIsolateExternal) {
+        val warning = if (includeExternal && !gate.canIsolateExternalFor(meta.switchMode)) {
             "External files isolation is disabled because the external check did not pass."
         } else null
         EngineResult.Ok(newSlot, warning = warning)
@@ -150,7 +186,8 @@ class SwitchStateMachine(
             .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the account list.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
+        if (!gate.canMutateAccounts) {
+            val reason = gate.blockReason().orEmpty()
             return@withLock EngineResult.Err("Update blocked", reason, "Run the compatibility check first.")
         }
 
@@ -159,6 +196,9 @@ class SwitchStateMachine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock EngineResult.Err("Update blocked", reason, "Run the compatibility check first.")
+        }
         val target = meta.slots.firstOrNull { it.id == safeSlot }
             ?: return@withLock EngineResult.Err("Account not found", "The selected account no longer exists.", "Refresh the list.")
 
@@ -192,8 +232,8 @@ class SwitchStateMachine(
             .getOrElse { return@withLock fail(onStage, "Invalid account ID", it.message.orEmpty(), "Refresh your accounts.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
-            return@withLock fail(onStage, "Switching blocked", reason, "Open Settings → Diagnostics to pass the check.")
+        if (!gate.canMutateAccounts) {
+            return@withLock fail(onStage, "Switching blocked", gate.blockReason().orEmpty(), "Open Settings → Diagnostics to pass the check.")
         }
 
         // Always recover and verify no journal remains before starting any switch.
@@ -205,6 +245,22 @@ class SwitchStateMachine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock fail(onStage, "App not found", "Vault records for $safePkg are missing.", "Re-add the app from Add app.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock fail(onStage, "Switching blocked", reason, "Open Settings → Diagnostics to pass the check.")
+        }
+
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            return@withLock switchAccountBindMount(
+                safePkg = safePkg,
+                meta = meta,
+                toId = toId,
+                launchAfter = launchAfter,
+                gate = gate,
+                startedNs = startedNs,
+                onStage = onStage
+            )
+        }
+
         val fromId = meta.activeSlotId
         val fromSlot = meta.slots.firstOrNull { it.id == fromId }
             ?: return@withLock fail(onStage, "Active account missing", "Active account record is inconsistent.", "Run Recovery in Diagnostics.")
@@ -237,8 +293,8 @@ class SwitchStateMachine(
         val toDe = paths.slotDe(safePkg, toId)
         val toExt = paths.slotExt(safePkg, toId)
 
-        val swapExt = gate.canIsolateExternal && (fromSlot.includeExternal || toSlot.includeExternal)
-        val extWarning = if (!gate.canIsolateExternal && (fromSlot.includeExternal || toSlot.includeExternal)) {
+        val swapExt = gate.canIsolateExternalRename && (fromSlot.includeExternal || toSlot.includeExternal)
+        val extWarning = if (!gate.canIsolateExternalRename && (fromSlot.includeExternal || toSlot.includeExternal)) {
             "Switched without external files because the external check did not pass."
         } else null
 
@@ -691,6 +747,316 @@ class SwitchStateMachine(
         EngineResult.Ok(updatedMeta, durationMs = elapsedMs(startedNs), warning = extWarning)
     }
 
+    private fun switchAccountBindMount(
+        safePkg: String,
+        meta: AppMetadata,
+        toId: String,
+        launchAfter: Boolean,
+        gate: ProbeGateState,
+        startedNs: Long,
+        onStage: (SwitchStage) -> Unit
+    ): EngineResult<AppMetadata> {
+        val fromId = meta.activeSlotId
+        val toSlot = meta.slots.firstOrNull { it.id == toId }
+            ?: return fail(onStage, "Account not found", "Target account no longer exists.", "Refresh your accounts.")
+
+        val liveCe = paths.liveCe(safePkg)
+        val liveDe = paths.liveDe(safePkg)
+        val liveExt = paths.liveExt(safePkg)
+        val toCe = paths.bindSlotCe(safePkg, toId)
+        val toDe = paths.bindSlotDe(safePkg, toId)
+        val toExt = paths.bindSlotExt(safePkg, toId)
+
+        val currentZygoteCe = fs.statInZygote(liveCe).toInode()
+        val liveCeInode = fs.lstat(liveCe).toInode()
+        val targetAlreadyMounted = if (toId == "main") {
+            currentZygoteCe != null && meta.slots.none { slot ->
+                slot.id != "main" && fs.lstat(paths.bindSlotCe(safePkg, slot.id)).toInode() == currentZygoteCe
+            }
+        } else {
+            val toCeInode = fs.lstat(toCe).toInode()
+            toCeInode != null && currentZygoteCe == toCeInode
+        }
+        if (fromId == toId && targetAlreadyMounted) {
+            onStage(SwitchStage.COMMITTED)
+            if (launchAfter) fs.launchPackage(safePkg)
+            return EngineResult.Ok(meta, durationMs = elapsedMs(startedNs))
+        }
+
+        val freshUid = fs.getPackageUid(safePkg)
+        if (freshUid <= 10000) {
+            return fail(
+                onStage,
+                "App not installed",
+                "Could not read app UID for $safePkg.",
+                "Reinstall the app before switching accounts."
+            )
+        }
+
+        val useExtMount = toId != "main" && toSlot.includeExternal && gate.canIsolateExternalBindMount
+        val extWarning = if (toId != "main" && toSlot.includeExternal && !gate.canIsolateExternalBindMount) {
+            "Switched without external files because the external bind-mount check did not pass."
+        } else null
+
+        val checkPaths = buildList {
+            add(liveCe); add(liveDe); add(liveExt)
+            if (toId != "main") {
+                add(paths.bindSlotRoot(safePkg, toId))
+                add(toCe); add(toDe)
+                if (useExtMount) add(toExt)
+            }
+        }
+        for (p in checkPaths) {
+            if (fs.lstat(p).isSymlink) {
+                return fail(
+                    onStage,
+                    "Unsafe folder link",
+                    "Detected a symlink at $p.",
+                    "Switching stopped to protect your data."
+                )
+            }
+        }
+
+        val ceCtx = fs.getSelinuxContext(liveCe)
+        val deCtx = fs.getSelinuxContext(liveDe)
+        val extCtx = if (useExtMount) fs.getSelinuxContext(liveExt) else ""
+        val wasEnabledBefore = fs.isPackageEnabled(safePkg)
+
+        val initialJournal = JournalEntry(
+            opId = "swb_${clockMs()}_${(1000..9999).random()}",
+            operation = JournalOperation.SWITCH,
+            packageName = safePkg,
+            fromSlotId = fromId,
+            toSlotId = toId,
+            phase = "LOCKING",
+            wasEnabledBefore = wasEnabledBefore,
+            swapExt = useExtMount,
+            capturedUid = freshUid,
+            capturedCeCtx = ceCtx,
+            capturedDeCtx = deCtx,
+            capturedExtCtx = extCtx,
+            liveCeInodeBefore = liveCeInode,
+            liveDeInodeBefore = fs.lstat(liveDe).toInode(),
+            switchMode = SwitchEngineMode.BIND_MOUNT,
+            startedAtMs = clockMs()
+        )
+        val lockRc = journalStore.write(initialJournal)
+        if (lockRc != FileSystem.ERR_OK) {
+            return fail(onStage, "Could not save recovery record", fs.errnoName(lockRc), "No mount was changed.", lockRc)
+        }
+
+        onStage(SwitchStage.LOCKED)
+        if (wasEnabledBefore) fs.disablePackage(safePkg)
+        fs.forceStopPackage(safePkg)
+        var attempts = 0
+        while (fs.isProcessRunningForUid(freshUid) && attempts < 20) {
+            Thread.sleep(50L)
+            fs.forceStopPackage(safePkg)
+            attempts++
+        }
+        if (fs.isProcessRunningForUid(freshUid)) {
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            journalStore.clear()
+            return fail(
+                onStage,
+                "App is still running",
+                "Could not stop all background processes for $safePkg.",
+                "Close the app manually and try again."
+            )
+        }
+        crashHook("SWITCH_LOCKED")
+
+        if (toId != "main") {
+            val travRc = metadataStore.ensureBindTraversalDirs(safePkg)
+            if (travRc != FileSystem.ERR_OK) {
+                if (wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                return fail(onStage, "Could not prepare vault folder", fs.errnoName(travRc), "Check root permissions.", travRc)
+            }
+            val slotRoot = paths.bindSlotRoot(safePkg, toId)
+            val rootSt = fs.lstat(slotRoot)
+            if (!rootSt.exists) {
+                val rRc = fs.mkdirSingle(slotRoot, 0b111_001_001)
+                if (rRc != FileSystem.ERR_OK && rRc != FileSystem.ERR_EEXIST) {
+                    if (wasEnabledBefore) fs.enablePackage(safePkg)
+                    journalStore.clear()
+                    return fail(onStage, "Could not create account slot", fs.errnoName(rRc), "Check storage permissions.", rRc)
+                }
+            }
+            fs.lchownNoFollow(slotRoot, 0, 0)
+            fs.chmodNoFollow(slotRoot, 0b111_001_001)
+
+            val ceCreated = !fs.lstat(toCe).exists
+            if (ceCreated) {
+                val rc = fs.mkdirSingle(toCe, 0b111_000_000)
+                if (rc != FileSystem.ERR_OK && !fs.lstat(toCe).isDir) {
+                    if (wasEnabledBefore) fs.enablePackage(safePkg)
+                    journalStore.clear()
+                    return fail(onStage, "Could not create CE folder", fs.errnoName(rc), "Check storage permissions.", rc)
+                }
+            }
+            val deCreated = !fs.lstat(toDe).exists
+            if (deCreated) {
+                val rc = fs.mkdirSingle(toDe, 0b111_000_000)
+                if (rc != FileSystem.ERR_OK && !fs.lstat(toDe).isDir) {
+                    if (wasEnabledBefore) fs.enablePackage(safePkg)
+                    journalStore.clear()
+                    return fail(onStage, "Could not create DE folder", fs.errnoName(rc), "Check storage permissions.", rc)
+                }
+            }
+
+            onStage(SwitchStage.LABELED)
+            val needCeRelabel = toSlot.lastKnownUid != freshUid || ceCreated ||
+                fs.lstat(toCe).uid != freshUid ||
+                (ceCtx.isNotBlank() && fs.getSelinuxContext(toCe) != ceCtx)
+            if (needCeRelabel) {
+                TreeOps.relabelRecursive(fs, toCe, freshUid, freshUid, ceCtx)
+            }
+            val needDeRelabel = toSlot.lastKnownUid != freshUid || deCreated ||
+                fs.lstat(toDe).uid != freshUid ||
+                (deCtx.isNotBlank() && fs.getSelinuxContext(toDe) != deCtx)
+            if (needDeRelabel) {
+                TreeOps.relabelRecursive(fs, toDe, freshUid, freshUid, deCtx)
+            }
+            if (useExtMount) {
+                if (!fs.lstat(toExt).exists) {
+                    fs.mkdirSingle(toExt, 0b111_111_001)
+                }
+                val liveExtSt = fs.lstat(liveExt)
+                if (liveExtSt.isDir) {
+                    fs.lchownNoFollow(toExt, liveExtSt.uid, liveExtSt.gid)
+                    if (extCtx.isNotBlank()) fs.lsetSelinuxContext(toExt, extCtx)
+                }
+            }
+        }
+
+        val applyingJournal = initialJournal.copy(
+            phase = "BIND_APPLYING",
+            targetCeInodeBefore = if (toId == "main") liveCeInode else fs.lstat(toCe).toInode(),
+            targetDeInodeBefore = if (toId == "main") fs.lstat(liveDe).toInode() else fs.lstat(toDe).toInode()
+        )
+        val applyJRc = journalStore.write(applyingJournal)
+        if (applyJRc != FileSystem.ERR_OK) {
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            return fail(onStage, "Could not save recovery record", fs.errnoName(applyJRc), "No mount was changed.", applyJRc)
+        }
+        onStage(SwitchStage.JOURNALED)
+        crashHook("SWITCH_JOURNALED")
+
+        onStage(SwitchStage.ACTIVATED)
+        if (toId == "main") {
+            fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
+            fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+            val unCe = fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+            if (unCe != FileSystem.ERR_OK) {
+                if (wasEnabledBefore) fs.enablePackage(safePkg)
+                return fail(onStage, "Could not unmount account", fs.errnoName(unCe), "Rebooting restores Main safely.", unCe)
+            }
+        } else {
+            fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
+            val mountCe = fs.bindMountNamespaces(toCe, liveCe, includeDataAlias = true, includeExtTargets = false)
+            if (mountCe != FileSystem.ERR_OK) {
+                fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+                fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+                if (wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                return fail(onStage, "Bind-mount failed", fs.errnoName(mountCe), "Main account remains untouched.", mountCe)
+            }
+            val mountDe = fs.bindMountNamespaces(toDe, liveDe, includeDataAlias = false, includeExtTargets = false)
+            if (mountDe != FileSystem.ERR_OK) {
+                fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+                fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+                if (wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                return fail(onStage, "Protected bind-mount failed", fs.errnoName(mountDe), "Main account remains untouched.", mountDe)
+            }
+            if (useExtMount && fs.lstat(liveExt).isDir && fs.lstat(toExt).isDir) {
+                fs.bindMountNamespaces(toExt, liveExt, includeDataAlias = false, includeExtTargets = true)
+            }
+        }
+        crashHook("SWITCH_ACTIVATED")
+
+        onStage(SwitchStage.VERIFIED)
+        val zygoteCeAfter = fs.statInZygote(liveCe)
+        val zygoteDeAfter = fs.statInZygote(liveDe)
+        val expectedCeIno = if (toId == "main") fs.lstat(liveCe).toInode() else fs.lstat(toCe).toInode()
+        val expectedDeIno = if (toId == "main") fs.lstat(liveDe).toInode() else fs.lstat(toDe).toInode()
+
+        val stillMountedToSecondary = toId == "main" && meta.slots.any { slot ->
+            slot.id != "main" && (
+                fs.lstat(paths.bindSlotCe(safePkg, slot.id)).toInode() == zygoteCeAfter.toInode() ||
+                    fs.lstat(paths.bindSlotDe(safePkg, slot.id)).toInode() == zygoteDeAfter.toInode()
+                )
+        }
+
+        if (!zygoteCeAfter.isDir || !zygoteDeAfter.isDir ||
+            zygoteCeAfter.toInode() != expectedCeIno ||
+            zygoteDeAfter.toInode() != expectedDeIno ||
+            stillMountedToSecondary
+        ) {
+            fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
+            fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+            fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            journalStore.clear()
+            return fail(
+                onStage,
+                "Mount verification failed",
+                "App namespace did not see the selected account folder.",
+                "Main remains untouched. Reboot or check Diagnostics."
+            )
+        }
+        crashHook("SWITCH_VERIFIED")
+
+        val now = clockMs()
+        val updatedMeta = meta.copy(
+            activeSlotId = toId,
+            slots = meta.slots.map { slot ->
+                when (slot.id) {
+                    toId -> slot.copy(
+                        isActive = true,
+                        lastKnownUid = freshUid,
+                        lastCeContext = ceCtx,
+                        lastDeContext = deCtx,
+                        lastExtContext = if (useExtMount) extCtx else slot.lastExtContext,
+                        ceInode = expectedCeIno,
+                        deInode = expectedDeIno,
+                        extInode = if (useExtMount) fs.lstat(toExt).toInode() else slot.extInode,
+                        lastUsedAtMs = now
+                    )
+                    else -> slot.copy(isActive = false)
+                }
+            }
+        )
+        val metaRc = metadataStore.write(updatedMeta)
+        if (metaRc != FileSystem.ERR_OK) {
+            return fail(
+                onStage,
+                "Could not save account state",
+                fs.errnoName(metaRc),
+                "Run Recovery in Settings → Diagnostics.",
+                metaRc
+            )
+        }
+        crashHook("SWITCH_META_WRITTEN")
+        if (wasEnabledBefore) fs.enablePackage(safePkg)
+        val clearRc = journalStore.clear()
+        if (clearRc != FileSystem.ERR_OK) {
+            return fail(
+                onStage,
+                "Could not clear recovery record",
+                fs.errnoName(clearRc),
+                "Switch finished; restart TwinSpace to finish cleanup.",
+                clearRc
+            )
+        }
+        onStage(SwitchStage.COMMITTED)
+        if (wasEnabledBefore && launchAfter) {
+            fs.launchPackage(safePkg)
+        }
+        return EngineResult.Ok(updatedMeta, durationMs = elapsedMs(startedNs), warning = extWarning)
+    }
+
     /**
      * Resets an account by moving its data to Trash by rename and creating an empty folder.
      * NEVER calls `pm clear` (so Keystore keys shared by other accounts are preserved).
@@ -705,8 +1071,8 @@ class SwitchStateMachine(
             .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
-            return@withLock EngineResult.Err("Reset blocked", reason, "Run the compatibility check first.")
+        if (!gate.canMutateAccounts) {
+            return@withLock EngineResult.Err("Reset blocked", gate.blockReason().orEmpty(), "Run the compatibility check first.")
         }
 
         val guard = recoveryEngine.ensureSafeToProceed()
@@ -714,8 +1080,124 @@ class SwitchStateMachine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock EngineResult.Err("Reset blocked", reason, "Run the compatibility check first.")
+        }
         val slot = meta.slots.firstOrNull { it.id == safeSlot }
             ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
+
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT && safeSlot == "main" && meta.activeSlotId != "main") {
+            return@withLock EngineResult.Err(
+                "Switch to Main first",
+                "Main is currently hidden beneath the active account mount.",
+                "Switch to Main before resetting Main's data."
+            )
+        }
+
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT && safeSlot != "main") {
+            val wasMounted = meta.activeSlotId == safeSlot
+            val slotRoot = paths.bindSlotRoot(safePkg, safeSlot)
+            val cePath = paths.bindSlotCe(safePkg, safeSlot)
+            val dePath = paths.bindSlotDe(safePkg, safeSlot)
+            val extPath = paths.bindSlotExt(safePkg, safeSlot)
+            val rootSt = fs.lstat(slotRoot)
+            if (rootSt.isSymlink || fs.lstat(cePath).isSymlink || fs.lstat(dePath).isSymlink || fs.lstat(extPath).isSymlink) {
+                return@withLock EngineResult.Err("Unsafe folder link", "Detected a symlink in account folders.", "Reset stopped safely.")
+            }
+            if (rootSt.exists && !rootSt.isDir) {
+                return@withLock EngineResult.Err("Unexpected folder state", "Expected a directory for $safePkg account data.", "Reset stopped safely.")
+            }
+            val wasEnabledBefore = if (wasMounted) fs.isPackageEnabled(safePkg) else false
+            val trashId = trashManager.newTrashId(clockMs())
+            val resetJournalRc = journalStore.write(
+                JournalEntry(
+                    opId = UUID.randomUUID().toString().replace("-", "").take(12),
+                    operation = JournalOperation.RESET,
+                    packageName = safePkg,
+                    fromSlotId = safeSlot,
+                    phase = if (wasMounted) "RESET_ACTIVE" else "RESET_PARKED",
+                    wasEnabledBefore = wasEnabledBefore,
+                    swapExt = slot.includeExternal && gate.canIsolateExternalBindMount,
+                    liveCeInodeBefore = rootSt.takeIf { it.isDir }?.toInode(),
+                    trashId = trashId,
+                    switchMode = SwitchEngineMode.BIND_MOUNT,
+                    startedAtMs = clockMs()
+                )
+            )
+            if (resetJournalRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not save recovery record", fs.errnoName(resetJournalRc), "No data was moved.", resetJournalRc)
+            }
+            if (wasMounted) {
+                if (wasEnabledBefore) fs.disablePackage(safePkg)
+                fs.forceStopPackage(safePkg)
+                fs.unmountNamespaces(paths.liveExt(safePkg), includeDataAlias = false, includeExtTargets = true)
+                fs.unmountNamespaces(paths.liveDe(safePkg), includeDataAlias = false, includeExtTargets = false)
+                fs.unmountNamespaces(paths.liveCe(safePkg), includeDataAlias = true, includeExtTargets = false)
+            }
+            val sizeBytes = TreeOps.computeDirSize(fs, slotRoot)
+            val hasCe = fs.lstat(cePath).isDir
+            val hasDe = fs.lstat(dePath).isDir
+            val hasExt = fs.lstat(extPath).isDir
+            var moved = false
+            if (rootSt.isDir) {
+                val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", trashId, "slot")
+                if (rc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err("Reset paused safely", fs.errnoName(rc), "Run Recovery in Settings → Diagnostics.", rc)
+                }
+                moved = true
+            }
+            val item = if (moved) {
+                val now = clockMs()
+                val manifest = TrashItem(
+                    trashId = trashId,
+                    origin = TrashOrigin.RESET_DATA,
+                    packageName = safePkg,
+                    slotId = safeSlot,
+                    displayName = "${slot.name} (reset)",
+                    hasCe = hasCe,
+                    hasDe = hasDe,
+                    hasExt = hasExt,
+                    sizeBytes = sizeBytes,
+                    createdAtMs = now,
+                    expiresAtMs = now + TrashManager.RETENTION_MS,
+                    isBindVault = true
+                )
+                val mRc = trashManager.writeTrashManifest(manifest)
+                if (mRc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err("Reset paused safely", "Could not save Trash record: ${fs.errnoName(mRc)}", "Run Recovery in Diagnostics.", mRc)
+                }
+                manifest
+            } else null
+
+            val newActiveId = if (wasMounted) "main" else meta.activeSlotId
+            val metaRc = metadataStore.write(
+                meta.copy(
+                    activeSlotId = newActiveId,
+                    slots = meta.slots.map { s ->
+                        when (s.id) {
+                            safeSlot -> s.copy(
+                                isActive = false,
+                                cachedSizeBytes = 0L,
+                                ceInode = null,
+                                deInode = null,
+                                extInode = null
+                            )
+                            newActiveId -> s.copy(isActive = true)
+                            else -> s.copy(isActive = false)
+                        }
+                    }
+                )
+            )
+            if (metaRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not save account state", fs.errnoName(metaRc), "Run Recovery in Diagnostics.", metaRc)
+            }
+            if (wasMounted && wasEnabledBefore) fs.enablePackage(safePkg)
+            val clearRc = journalStore.clear()
+            if (clearRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not clear recovery record", fs.errnoName(clearRc), "Run Recovery in Diagnostics to finish cleanup.", clearRc)
+            }
+            return@withLock EngineResult.Ok(item)
+        }
 
         val isActive = meta.activeSlotId == safeSlot
         val wasEnabledBefore = if (isActive) fs.isPackageEnabled(safePkg) else false
@@ -724,7 +1206,7 @@ class SwitchStateMachine(
         val cePath = if (isActive) paths.liveCe(safePkg) else paths.slotCe(safePkg, safeSlot)
         val dePath = if (isActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, safeSlot)
         val extPath = if (isActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, safeSlot)
-        val doExt = slot.includeExternal && gate.canIsolateExternal
+        val doExt = slot.includeExternal && gate.canIsolateExternalFor(meta.switchMode)
 
         val ceStatBefore = fs.lstat(cePath)
         val deStatBefore = fs.lstat(dePath)
@@ -766,6 +1248,7 @@ class SwitchStateMachine(
             liveDeInodeBefore = deStatBefore.takeIf { it.isDir }?.toInode(),
             liveExtInodeBefore = extStatBefore.takeIf { it.isDir }?.toInode(),
             trashId = trashId,
+            switchMode = meta.switchMode,
             startedAtMs = clockMs()
         )
         val resetJournalRc = journalStore.write(journal)
@@ -928,8 +1411,8 @@ class SwitchStateMachine(
             .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
-            return@withLock EngineResult.Err("Delete blocked", reason, "Run the compatibility check first.")
+        if (!gate.canMutateAccounts) {
+            return@withLock EngineResult.Err("Delete blocked", gate.blockReason().orEmpty(), "Run the compatibility check first.")
         }
 
         val guard = recoveryEngine.ensureSafeToProceed()
@@ -937,6 +1420,9 @@ class SwitchStateMachine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock EngineResult.Err("Delete blocked", reason, "Run the compatibility check first.")
+        }
         if (meta.activeSlotId == safeSlot) {
             return@withLock EngineResult.Err(
                 "Account is active",
@@ -946,6 +1432,83 @@ class SwitchStateMachine(
         }
         val slot = meta.slots.firstOrNull { it.id == safeSlot }
             ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
+
+        if (meta.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            if (safeSlot == "main") {
+                return@withLock EngineResult.Err(
+                    "Main stays on-device",
+                    "Main account lives directly in your app's data folder and cannot be deleted as a slot.",
+                    "Use Reset data if you want to clear Main instead."
+                )
+            }
+            val slotRoot = paths.bindSlotRoot(safePkg, safeSlot)
+            val cePath = paths.bindSlotCe(safePkg, safeSlot)
+            val dePath = paths.bindSlotDe(safePkg, safeSlot)
+            val extPath = paths.bindSlotExt(safePkg, safeSlot)
+            val rootSt = fs.lstat(slotRoot)
+            if (rootSt.isSymlink || fs.lstat(cePath).isSymlink || fs.lstat(dePath).isSymlink || fs.lstat(extPath).isSymlink) {
+                return@withLock EngineResult.Err("Unsafe folder link", "Detected a symlink in parked account folders.", "Delete stopped safely.")
+            }
+            if (rootSt.exists && !rootSt.isDir) {
+                return@withLock EngineResult.Err("Unexpected folder state", "Expected a directory for parked account data.", "Delete stopped safely.")
+            }
+            val trashId = trashManager.newTrashId(clockMs())
+            val delRc = journalStore.write(
+                JournalEntry(
+                    opId = UUID.randomUUID().toString().replace("-", "").take(12),
+                    operation = JournalOperation.DELETE_SLOT,
+                    packageName = safePkg,
+                    fromSlotId = safeSlot,
+                    phase = "JOURNALED",
+                    wasEnabledBefore = false,
+                    liveCeInodeBefore = rootSt.takeIf { it.isDir }?.toInode(),
+                    trashId = trashId,
+                    switchMode = SwitchEngineMode.BIND_MOUNT,
+                    startedAtMs = clockMs()
+                )
+            )
+            if (delRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not save recovery record", fs.errnoName(delRc), "Delete stopped safely.", delRc)
+            }
+            val sizeBytes = TreeOps.computeDirSize(fs, slotRoot)
+            val hasCe = fs.lstat(cePath).isDir
+            val hasDe = fs.lstat(dePath).isDir
+            val hasExt = fs.lstat(extPath).isDir
+            if (rootSt.isDir) {
+                val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", trashId, "slot")
+                if (rc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err("Delete paused safely", fs.errnoName(rc), "Run Recovery in Settings → Diagnostics.", rc)
+                }
+            }
+            val now = clockMs()
+            val item = TrashItem(
+                trashId = trashId,
+                origin = TrashOrigin.DELETED_ACCOUNT,
+                packageName = safePkg,
+                slotId = safeSlot,
+                displayName = slot.name,
+                hasCe = hasCe,
+                hasDe = hasDe,
+                hasExt = hasExt,
+                sizeBytes = sizeBytes,
+                createdAtMs = now,
+                expiresAtMs = now + TrashManager.RETENTION_MS,
+                isBindVault = true
+            )
+            val mRc = trashManager.writeTrashManifest(item)
+            if (mRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Delete paused safely", "Could not save Trash record: ${fs.errnoName(mRc)}", "Run Recovery in Diagnostics.", mRc)
+            }
+            val metaRc = metadataStore.write(meta.copy(slots = meta.slots.filterNot { it.id == safeSlot }))
+            if (metaRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not save account state", fs.errnoName(metaRc), "Run Recovery in Diagnostics.", metaRc)
+            }
+            val clearRc = journalStore.clear()
+            if (clearRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err("Could not clear recovery record", fs.errnoName(clearRc), "Account moved to Trash; run Recovery in Diagnostics.", clearRc)
+            }
+            return@withLock EngineResult.Ok(item)
+        }
 
         val cePath = paths.slotCe(safePkg, safeSlot)
         val dePath = paths.slotDe(safePkg, safeSlot)
@@ -982,6 +1545,7 @@ class SwitchStateMachine(
                 liveDeInodeBefore = deSt.takeIf { it.isDir }?.toInode(),
                 liveExtInodeBefore = extSt.takeIf { it.isDir }?.toInode(),
                 trashId = trashId,
+                switchMode = meta.switchMode,
                 startedAtMs = clockMs()
             )
         )
@@ -1093,21 +1657,179 @@ class SwitchStateMachine(
         val safeKeep = runCatching { Validators.validateSlotId(keepSlotId) }
             .getOrElse { return EngineResult.Err("Invalid account", it.message.orEmpty(), "Pick which account to keep.") }
 
-        // Step 1: if keepSlotId isn't active yet, switch to it using the full safe switch state machine!
+        // Step 1: check gate & metadata
         val preMeta = globalLock.withLock {
             val gate = probeGateProvider()
-            gate.blockReason()?.let { reason ->
-                return@withLock EngineResult.Err("Remove blocked", reason, "Run the compatibility check first.")
+            if (!gate.canMutateAccounts) {
+                return@withLock EngineResult.Err("Remove blocked", gate.blockReason().orEmpty(), "Run the compatibility check first.")
             }
             val guard = recoveryEngine.ensureSafeToProceed()
             if (guard is EngineResult.Err) return@withLock guard
-            EngineResult.Ok(metadataStore.readOrRebuild(safePkg))
+            val loaded = metadataStore.readOrRebuild(safePkg)
+            if (loaded != null) {
+                gate.blockReasonFor(loaded.switchMode)?.let { reason ->
+                    return@withLock EngineResult.Err("Remove blocked", reason, "Run the compatibility check first.")
+                }
+            }
+            EngineResult.Ok(loaded)
         }
         if (preMeta is EngineResult.Err) return preMeta
         val metaBefore = (preMeta as EngineResult.Ok).value
             ?: return EngineResult.Err("App not found", "$safePkg is not managed.", "Refresh the list.")
         if (metaBefore.slots.none { it.id == safeKeep }) {
             return EngineResult.Err("Account not found", "Chosen account does not exist.", "Pick another account.")
+        }
+
+        if (metaBefore.switchMode == SwitchEngineMode.BIND_MOUNT) {
+            if (metaBefore.activeSlotId != "main") {
+                val swMain = switchAccount(safePkg, "main", launchAfter = false)
+                if (swMain is EngineResult.Err) return swMain
+            }
+            return globalLock.withLock {
+                val gate = probeGateProvider()
+                gate.blockReasonFor(SwitchEngineMode.BIND_MOUNT)?.let { reason ->
+                    return@withLock EngineResult.Err("Remove blocked", reason, "Run the compatibility check first.")
+                }
+                val guard = recoveryEngine.ensureSafeToProceed()
+                if (guard is EngineResult.Err) return@withLock guard
+                val meta = metadataStore.readOrRebuild(safePkg)
+                    ?: return@withLock EngineResult.Err("App not found", "$safePkg is not managed.", "Refresh the list.")
+
+                val liveCe = paths.liveCe(safePkg)
+                val liveDe = paths.liveDe(safePkg)
+                fs.unmountNamespaces(paths.liveExt(safePkg), includeDataAlias = false, includeExtTargets = true)
+                fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+                fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
+
+                val uid = fs.getPackageUid(safePkg)
+                val wasEnabled = fs.isPackageEnabled(safePkg)
+                if (safeKeep != "main") {
+                    if (wasEnabled) fs.disablePackage(safePkg)
+                    fs.forceStopPackage(safePkg)
+                    val keepCe = paths.bindSlotCe(safePkg, safeKeep)
+                    val keepDe = paths.bindSlotDe(safePkg, safeKeep)
+                    val cePart = paths.slotCePart(safePkg, safeKeep)
+                    val dePart = paths.slotDePart(safePkg, safeKeep)
+                    val ceCtx = fs.getSelinuxContext(liveCe)
+                    val deCtx = fs.getSelinuxContext(liveDe)
+                    if (fs.lstat(keepCe).isDir) {
+                        val cp = TreeOps.copyTreeNoFollow(fs, keepCe, cePart)
+                        if (cp.isFailure) {
+                            TreeOps.purgeTrashOrPart(fs, cePart, paths)
+                            if (wasEnabled) fs.enablePackage(safePkg)
+                            return@withLock EngineResult.Err("Copy failed", cp.exceptionOrNull()?.message.orEmpty(), "Main stayed untouched.")
+                        }
+                    }
+                    if (fs.lstat(keepDe).isDir) {
+                        val cp = TreeOps.copyTreeNoFollow(fs, keepDe, dePart)
+                        if (cp.isFailure) {
+                            TreeOps.purgeTrashOrPart(fs, cePart, paths)
+                            TreeOps.purgeTrashOrPart(fs, dePart, paths)
+                            if (wasEnabled) fs.enablePackage(safePkg)
+                            return@withLock EngineResult.Err("Copy failed", cp.exceptionOrNull()?.message.orEmpty(), "Main stayed untouched.")
+                        }
+                    }
+                    val mainTrashId = trashManager.newTrashId(clockMs())
+                    val hadMainCe = fs.lstat(liveCe).isDir
+                    val hadMainDe = fs.lstat(liveDe).isDir
+                    if (hadMainCe) trashManager.moveDirToTrash(liveCe, "ce", mainTrashId, "data")
+                    if (hadMainDe) trashManager.moveDirToTrash(liveDe, "de", mainTrashId, "data")
+                    if (hadMainCe || hadMainDe) {
+                        trashManager.writeTrashManifest(
+                            TrashItem(
+                                trashId = mainTrashId,
+                                origin = TrashOrigin.REMOVED_APP,
+                                packageName = safePkg,
+                                slotId = "main",
+                                displayName = "Main",
+                                hasCe = hadMainCe,
+                                hasDe = hadMainDe,
+                                hasExt = false,
+                                sizeBytes = TreeOps.computeDirSize(fs, paths.trashDirCe(mainTrashId)) +
+                                    TreeOps.computeDirSize(fs, paths.trashDirDe(mainTrashId)),
+                                createdAtMs = clockMs(),
+                                expiresAtMs = clockMs() + TrashManager.RETENTION_MS
+                            )
+                        )
+                    }
+                    if (fs.lstat(cePart).isDir) {
+                        moveNoReplace(cePart, liveCe)
+                        if (uid > 10000) TreeOps.relabelRecursive(fs, liveCe, uid, uid, ceCtx)
+                    }
+                    if (fs.lstat(dePart).isDir) {
+                        moveNoReplace(dePart, liveDe)
+                        if (uid > 10000) TreeOps.relabelRecursive(fs, liveDe, uid, uid, deCtx)
+                    }
+                    if (wasEnabled) fs.enablePackage(safePkg)
+                }
+
+                val now = clockMs()
+                val appTrashId = trashManager.newTrashId(now)
+                val bindAppSt = fs.lstat(paths.bindAppDir(safePkg))
+                val rJournalRc = journalStore.write(
+                    JournalEntry(
+                        opId = UUID.randomUUID().toString().replace("-", "").take(12),
+                        operation = JournalOperation.REMOVE_APP,
+                        packageName = safePkg,
+                        fromSlotId = safeKeep,
+                        phase = "JOURNALED",
+                        wasEnabledBefore = false,
+                        liveCeInodeBefore = fs.lstat(liveCe).takeIf { it.isDir }?.toInode(),
+                        targetCeInodeBefore = bindAppSt.takeIf { it.isDir }?.toInode(),
+                        trashId = appTrashId,
+                        switchMode = SwitchEngineMode.BIND_MOUNT,
+                        startedAtMs = now
+                    )
+                )
+                if (rJournalRc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err("Could not save recovery record", fs.errnoName(rJournalRc), "Remove stopped safely.", rJournalRc)
+                }
+
+                var trashedCount = 0
+                val others = meta.slots.filter { it.id != "main" && it.id != safeKeep }
+                for (slot in others) {
+                    val slotTrashId = trashManager.deterministicTrashId(appTrashId, slot.id)
+                    val slotRoot = paths.bindSlotRoot(safePkg, slot.id)
+                    if (fs.lstat(slotRoot).isDir) {
+                        val sizeBytes = TreeOps.computeDirSize(fs, slotRoot)
+                        val hasCe = fs.lstat(paths.bindSlotCe(safePkg, slot.id)).isDir
+                        val hasDe = fs.lstat(paths.bindSlotDe(safePkg, slot.id)).isDir
+                        val hasExt = fs.lstat(paths.bindSlotExt(safePkg, slot.id)).isDir
+                        val rc = trashManager.moveDirToTrash(slotRoot, "bind_slot", slotTrashId, "slot")
+                        if (rc != FileSystem.ERR_OK) {
+                            return@withLock EngineResult.Err("Remove paused safely", fs.errnoName(rc), "Run Recovery in Diagnostics.", rc)
+                        }
+                        trashManager.writeTrashManifest(
+                            TrashItem(
+                                trashId = slotTrashId,
+                                origin = TrashOrigin.REMOVED_APP,
+                                packageName = safePkg,
+                                slotId = slot.id,
+                                displayName = slot.name,
+                                hasCe = hasCe,
+                                hasDe = hasDe,
+                                hasExt = hasExt,
+                                sizeBytes = sizeBytes,
+                                createdAtMs = now,
+                                expiresAtMs = now + TrashManager.RETENTION_MS,
+                                isBindVault = true
+                            )
+                        )
+                        trashedCount++
+                    }
+                }
+                if (bindAppSt.isDir) {
+                    val rc = trashManager.moveDirToTrash(paths.bindAppDir(safePkg), "bind_app", appTrashId, "bind_app")
+                    if (rc != FileSystem.ERR_OK) {
+                        return@withLock EngineResult.Err("Remove paused safely", fs.errnoName(rc), "Run Recovery in Diagnostics.", rc)
+                    }
+                }
+                val clearRc = journalStore.clear()
+                if (clearRc != FileSystem.ERR_OK) {
+                    return@withLock EngineResult.Err("Could not clear recovery record", fs.errnoName(clearRc), "Run Recovery in Diagnostics.", clearRc)
+                }
+                EngineResult.Ok(trashedCount)
+            }
         }
 
         if (metaBefore.activeSlotId != safeKeep) {
@@ -1118,7 +1840,7 @@ class SwitchStateMachine(
         // Step 2: move every other parked account to Trash, then move app vault folder to Trash.
         return globalLock.withLock {
             val gate = probeGateProvider()
-            gate.blockReason()?.let { reason ->
+            gate.blockReasonFor(SwitchEngineMode.RENAME)?.let { reason ->
                 return@withLock EngineResult.Err("Remove blocked", reason, "Run the compatibility check first.")
             }
             val guard = recoveryEngine.ensureSafeToProceed()
@@ -1175,6 +1897,7 @@ class SwitchStateMachine(
                     targetDeInodeBefore = appDeSt.takeIf { it.isDir }?.toInode(),
                     targetExtInodeBefore = appExtSt.takeIf { it.isDir }?.toInode(),
                     trashId = appTrashId,
+                    switchMode = SwitchEngineMode.RENAME,
                     startedAtMs = now
                 )
             )

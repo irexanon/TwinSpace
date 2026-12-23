@@ -45,6 +45,14 @@ class FakeFileSystem : FileSystem {
     var crashAfterMutation: Int? = null
     var lastMutationOp: String = ""
     val unreadablePaths = mutableSetOf<String>()
+    val zygoteMounts = linkedMapOf<String, String>()
+    var forceBindMountErrno: Int = 0
+    var mirrorMountsInHostNs: Boolean = false
+
+    fun simulateReboot() {
+        zygoteMounts.clear()
+        runningUids.clear()
+    }
 
     fun resetMutationCounter() {
         mutationCount = 0
@@ -179,7 +187,8 @@ class FakeFileSystem : FileSystem {
     }
 
     override fun lstat(path: String): FileSystem.Stat {
-        val node = resolveNoFollow(path) ?: return FileSystem.Stat(FileSystem.ERR_ENOENT)
+        val effective = if (mirrorMountsInHostNs) zygoteMounts[path] ?: path else path
+        val node = resolveNoFollow(effective) ?: return FileSystem.Stat(FileSystem.ERR_ENOENT)
         return when (node) {
             is Node.Dir -> FileSystem.Stat(0, node.dev, node.ino, FileSystem.Stat.S_IFDIR or node.mode, node.uid, node.gid, 0L, false)
             is Node.RegFile -> FileSystem.Stat(0, node.dev, node.ino, FileSystem.Stat.S_IFREG or node.mode, node.uid, node.gid, node.content.size.toLong(), false)
@@ -411,5 +420,42 @@ class FakeFileSystem : FileSystem {
         launchCalls.incrementAndGet()
         shellEvents += "launch:$packageName"
         return true
+    }
+
+    override fun bindMountNamespaces(
+        src: String,
+        target: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int {
+        if (forceBindMountErrno != 0) return forceBindMountErrno
+        val srcSt = lstat(src)
+        if (!srcSt.exists) return srcSt.errno
+        if (srcSt.isSymlink) return FileSystem.ERR_ELOOP
+        if (!srcSt.isDir) return FileSystem.ERR_EINVAL
+        val tgtSt = lstat(target)
+        if (!tgtSt.exists) return tgtSt.errno
+        if (tgtSt.isSymlink) return FileSystem.ERR_ELOOP
+        if (!tgtSt.isDir) return FileSystem.ERR_EINVAL
+        zygoteMounts[target] = src
+        recordMutation("bindMount($src->$target)")
+        return FileSystem.ERR_OK
+    }
+
+    override fun unmountNamespaces(
+        target: String,
+        includeDataAlias: Boolean,
+        includeExtTargets: Boolean
+    ): Int {
+        val removed = zygoteMounts.remove(target)
+        if (removed != null) {
+            recordMutation("unmount($target)")
+        }
+        return FileSystem.ERR_OK
+    }
+
+    override fun statInZygote(path: String): FileSystem.Stat {
+        val effective = zygoteMounts[path] ?: path
+        return lstat(effective)
     }
 }

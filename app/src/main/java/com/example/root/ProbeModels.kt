@@ -126,8 +126,14 @@ data class CompatibilityProbeReport(
     val bootId: String,
     val mountSummary: String,
     val pairs: List<ProbePairReport>,
-    val rebootVerify: RebootVerifyReport? = null
+    val rebootVerify: RebootVerifyReport? = null,
+    val bindMountPassed: Boolean = false,
+    val bindMountExtPassed: Boolean = false
 ) {
+    val renamePairsPassed: Boolean
+        get() = pairs.filter { it.key in setOf("ce", "de") }
+            .let { ceDe -> ceDe.size == 2 && ceDe.all { it.overallStatus == ProbeStatus.PASS } }
+
     val allPairsPassed: Boolean
-        get() = pairs.isNotEmpty() && pairs.all { it.overallStatus == ProbeStatus.PASS }
+        get() = bindMountPassed || renamePairsPassed
 }

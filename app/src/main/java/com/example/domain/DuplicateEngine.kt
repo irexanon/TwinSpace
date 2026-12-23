@@ -41,8 +41,8 @@ class DuplicateEngine(
             .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
 
         val gate = probeGateProvider()
-        gate.blockReason()?.let { reason ->
-            return@withLock EngineResult.Err("Duplicate blocked", reason, "Run the compatibility check first.")
+        if (!gate.canMutateAccounts) {
+            return@withLock EngineResult.Err("Duplicate blocked", gate.blockReason().orEmpty(), "Run the compatibility check first.")
         }
 
         val guard = recoveryEngine.ensureSafeToProceed()
@@ -50,14 +50,25 @@ class DuplicateEngine(
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        gate.blockReasonFor(meta.switchMode)?.let { reason ->
+            return@withLock EngineResult.Err("Duplicate blocked", reason, "Run the compatibility check first.")
+        }
         val srcSlot = meta.slots.firstOrNull { it.id == srcId }
             ?: return@withLock EngineResult.Err("Account not found", "Source account no longer exists.", "Refresh the list.")
 
+        val isBind = meta.switchMode == SwitchEngineMode.BIND_MOUNT
+        if (isBind && srcId == "main" && meta.activeSlotId != "main") {
+            return@withLock EngineResult.Err(
+                "Switch to Main first",
+                "Main is currently hidden beneath the active account mount.",
+                "Switch to Main before duplicating Main."
+            )
+        }
         val isSourceActive = meta.activeSlotId == srcId
-        val allowExt = includeExternal && gate.canIsolateExternal
-        val srcCe = if (isSourceActive) paths.liveCe(safePkg) else paths.slotCe(safePkg, srcId)
-        val srcDe = if (isSourceActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, srcId)
-        val srcExt = if (isSourceActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, srcId)
+        val allowExt = includeExternal && gate.canIsolateExternalFor(meta.switchMode)
+        val srcCe = paths.cePathForSlot(meta, srcId)
+        val srcDe = paths.dePathForSlot(meta, srcId)
+        val srcExt = paths.extPathForSlot(meta, srcId)
 
         val ceSrcStat = fs.lstat(srcCe)
         val deSrcStat = fs.lstat(srcDe)
@@ -75,15 +86,21 @@ class DuplicateEngine(
         val extSrcExists = allowExt && extSrcStat.isDir
 
         val newSlotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
-        val cePart = paths.slotCePart(safePkg, newSlotId)
-        val dePart = paths.slotDePart(safePkg, newSlotId)
-        val extPart = paths.slotExtPart(safePkg, newSlotId)
-        val ceFinal = paths.slotCe(safePkg, newSlotId)
-        val deFinal = paths.slotDe(safePkg, newSlotId)
-        val extFinal = paths.slotExt(safePkg, newSlotId)
+        val partRoot = if (isBind) paths.bindSlotPartRoot(safePkg, newSlotId) else null
+        val finalRoot = if (isBind) paths.bindSlotRoot(safePkg, newSlotId) else null
+        val cePart = if (isBind) paths.bindSlotCePart(safePkg, newSlotId) else paths.slotCePart(safePkg, newSlotId)
+        val dePart = if (isBind) paths.bindSlotDePart(safePkg, newSlotId) else paths.slotDePart(safePkg, newSlotId)
+        val extPart = if (isBind) paths.bindSlotExtPart(safePkg, newSlotId) else paths.slotExtPart(safePkg, newSlotId)
+        val ceFinal = if (isBind) paths.bindSlotCe(safePkg, newSlotId) else paths.slotCe(safePkg, newSlotId)
+        val deFinal = if (isBind) paths.bindSlotDe(safePkg, newSlotId) else paths.slotDe(safePkg, newSlotId)
+        val extFinal = if (isBind) paths.bindSlotExt(safePkg, newSlotId) else paths.slotExt(safePkg, newSlotId)
 
         // Never overwrite an existing final directory.
-        if (fs.lstat(ceFinal).exists || fs.lstat(deFinal).exists || fs.lstat(extFinal).exists) {
+        if ((finalRoot != null && fs.lstat(finalRoot).exists) ||
+            fs.lstat(ceFinal).exists ||
+            fs.lstat(deFinal).exists ||
+            fs.lstat(extFinal).exists
+        ) {
             return@withLock EngineResult.Err("Destination exists", "Unexpected slot collision.", "Try again.")
         }
 
@@ -99,6 +116,7 @@ class DuplicateEngine(
             phase = "COPYING",
             wasEnabledBefore = wasEnabledBefore,
             swapExt = extSrcExists,
+            switchMode = meta.switchMode,
             startedAtMs = clockMs()
         )
         val jRc = journalStore.write(journal)
@@ -117,13 +135,40 @@ class DuplicateEngine(
             fs.forceStopPackage(safePkg)
         }
 
+        if (isBind && partRoot != null) {
+            val travRc = metadataStore.ensureBindTraversalDirs(safePkg)
+            if (travRc != FileSystem.ERR_OK) {
+                if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                return@withLock EngineResult.Err(
+                    "Could not prepare vault folder",
+                    fs.errnoName(travRc),
+                    "Duplicate stopped safely.",
+                    travRc
+                )
+            }
+            val pRc = fs.mkdirsNoFollow(partRoot, 0b111_001_001)
+            if (pRc != FileSystem.ERR_OK && !fs.lstat(partRoot).isDir) {
+                if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+                journalStore.clear()
+                return@withLock EngineResult.Err(
+                    "Could not prepare staging folder",
+                    fs.errnoName(pRc),
+                    "Duplicate stopped safely.",
+                    pRc
+                )
+            }
+        }
+
         fun cleanupPartsAndCheckAllClean(): Boolean {
             if (fs.lstat(cePart).exists) TreeOps.purgeTrashOrPart(fs, cePart, paths)
             if (fs.lstat(dePart).exists) TreeOps.purgeTrashOrPart(fs, dePart, paths)
             if (fs.lstat(extPart).exists) TreeOps.purgeTrashOrPart(fs, extPart, paths)
+            if (partRoot != null && fs.lstat(partRoot).exists) TreeOps.purgeTrashOrPart(fs, partRoot, paths)
             return !fs.lstat(cePart).exists &&
                 !fs.lstat(dePart).exists &&
                 !fs.lstat(extPart).exists &&
+                (partRoot == null || !fs.lstat(partRoot).exists) &&
                 !fs.lstat(ceFinal).exists &&
                 !fs.lstat(deFinal).exists &&
                 !fs.lstat(extFinal).exists
@@ -138,8 +183,9 @@ class DuplicateEngine(
             val totalFiles = ceFiles + deFiles + extFiles
             val totalBytes = ceBytes + deBytes + extBytes
             val requiredBytes = (totalBytes * 115L / 100L) + (32L * 1024L * 1024L)
-            val statFs = fs.statFs(paths.ceVault)
+            val statFs = fs.statFs(if (isBind) paths.bindVault else paths.ceVault)
             if (statFs.errno == FileSystem.ERR_OK && statFs.freeBytes < requiredBytes) {
+                cleanupPartsAndCheckAllClean()
                 if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
                 journalStore.clear()
                 val freeMb = statFs.freeBytes / (1024L * 1024L)
@@ -225,23 +271,39 @@ class DuplicateEngine(
             }
             crashHook("DUPLICATE_VERIFIED")
 
+            if (isBind && finalRoot != null) {
+                val mkRootRc = fs.mkdirSingle(finalRoot, 0b111_001_001)
+                check(mkRootRc == FileSystem.ERR_OK || fs.lstat(finalRoot).isDir) {
+                    "Create bind slot root failed: ${fs.errnoName(mkRootRc)}"
+                }
+                fs.lchownNoFollow(finalRoot, 0, 0)
+                fs.chmodNoFollow(finalRoot, 0b111_001_001)
+            }
+
             if (ceSrcExists) {
-                fs.mkdirsNoFollow(paths.slotsDirCe(safePkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirCe(safePkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(cePart, ceFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize CE rename failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirCe(safePkg))
+                fs.fsyncDir(parent)
             }
             if (deSrcExists) {
-                fs.mkdirsNoFollow(paths.slotsDirDe(safePkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirDe(safePkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(dePart, deFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize DE rename failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirDe(safePkg))
+                fs.fsyncDir(parent)
             }
             if (extSrcExists) {
-                fs.mkdirsNoFollow(paths.slotsDirExt(safePkg))
+                val parent = if (isBind) finalRoot!! else paths.slotsDirExt(safePkg)
+                if (!isBind) fs.mkdirsNoFollow(parent)
                 val rc = moveNoReplace(extPart, extFinal)
                 check(rc == FileSystem.ERR_OK) { "Finalize EXT rename failed: ${fs.errnoName(rc)}" }
-                fs.fsyncDir(paths.slotsDirExt(safePkg))
+                fs.fsyncDir(parent)
+            }
+            if (isBind && partRoot != null && fs.lstat(partRoot).exists) {
+                TreeOps.purgeTrashOrPart(fs, partRoot, paths)
+                fs.fsyncDir(paths.bindSlotsDir(safePkg))
             }
             crashHook("DUPLICATE_RENAMED")
 

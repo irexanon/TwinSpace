@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.AccountSlot
 import com.example.domain.ManagedAppRecord
+import com.example.domain.SwitchEngineMode
 import com.example.ui.components.AppIconView
 import com.example.ui.components.BannerTone
 import com.example.ui.components.GroupedCard
@@ -115,8 +116,9 @@ fun AppDetailScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val modeBadge = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) "Safe Bind-Mount" else "Stealth Rename"
                     Text(
-                        text = "${app.slots.size} account${if (app.slots.size == 1) "" else "s"} · Original install",
+                        text = "${app.slots.size} account${if (app.slots.size == 1) "" else "s"} · $modeBadge",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.labelSecondary
                     )
@@ -219,10 +221,15 @@ fun AppDetailScreen(
         }
 
         item(key = "footer") {
+            val modeExplain = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) {
+                "Safe Bind-Mount: Main stays in app storage; extra accounts stay safe in /data/local/.twinspace_vault across reboots and uninstalls."
+            } else {
+                "Stealth Rename: folders swap on disk. Keep TwinSpace installed while accounts are parked."
+            }
             Text(
                 text = "Package: ${app.packageName}" +
                     (if (app.versionName.isNotBlank()) " · v${app.versionName}" else "") +
-                    "\nOnly one account runs at a time. Parked accounts receive no notifications.",
+                    "\nOnly one account runs at a time. Parked accounts receive no notifications.\n$modeExplain",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.labelTertiary,
                 modifier = Modifier.padding(horizontal = Spacing.xl)

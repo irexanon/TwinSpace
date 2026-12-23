@@ -104,6 +104,22 @@ interface FileSystem {
     fun forceStopPackage(packageName: String): Boolean
     fun isProcessRunningForUid(uid: Int): Boolean
     fun launchPackage(packageName: String): Boolean
+
+    // Mount namespace operations for Safe Bind-Mount mode
+    fun bindMountNamespaces(
+        src: String,
+        target: String,
+        includeDataAlias: Boolean = false,
+        includeExtTargets: Boolean = false
+    ): Int = ERR_ENOSYS
+
+    fun unmountNamespaces(
+        target: String,
+        includeDataAlias: Boolean = false,
+        includeExtTargets: Boolean = false
+    ): Int = ERR_OK
+
+    fun statInZygote(path: String): Stat = lstat(path)
 }
 
 /**

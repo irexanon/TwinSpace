@@ -116,6 +116,22 @@ class TwinSpaceRootService : RootService() {
 
         override fun isProcessRunningForUid(uid: Int): Boolean =
             NativeFs.nativeIsProcessRunningForUid(uid)
+
+        override fun bindMountNamespaces(
+            src: String,
+            target: String,
+            includeDataAlias: Boolean,
+            includeExtTargets: Boolean
+        ): Int = NativeFs.nativeBindMountNamespaces(src, target, includeDataAlias, includeExtTargets)
+
+        override fun unmountNamespaces(
+            target: String,
+            includeDataAlias: Boolean,
+            includeExtTargets: Boolean
+        ): Int = NativeFs.nativeUnmountNamespaces(target, includeDataAlias, includeExtTargets)
+
+        override fun statInZygote(path: String): LongArray =
+            NativeFs.nativeStatInZygote(path)
     }
 
     override fun onBind(intent: Intent): IBinder = binder

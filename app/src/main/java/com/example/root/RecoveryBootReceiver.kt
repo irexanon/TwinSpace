@@ -23,6 +23,7 @@ class RecoveryBootReceiver : BroadcastReceiver() {
             try {
                 val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
                 bundle.switchMachine.recover()
+                bundle.switchMachine.reconcileBindMounts()
             } catch (_: Throwable) {
                 // Recovery will retry automatically on next app start or vault operation.
             } finally {

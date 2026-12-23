@@ -134,14 +134,19 @@ fun ProbeScreen(
         }
 
         item {
+            val readySummary = buildList {
+                if (probeGate.canUseBindMount) add("Safe Bind-Mount")
+                if (probeGate.canMutateRename) add("Stealth Rename")
+            }.joinToString(" + ")
             StatusBanner(
                 title = if (probeGate.canMutateAccounts) "Device check passed" else stringResource(R.string.probe_safety_title),
                 body = if (probeGate.canMutateAccounts) {
-                    if (probeGate.canIsolateExternal) {
-                        "CE, DE, external folders, and reboot persistence passed. Account switching is enabled."
+                    val extNote = if (probeGate.canIsolateExternal) {
+                        "External folder isolation is also ready."
                     } else {
-                        "CE, DE, and reboot persistence passed. External isolation is disabled because the external check did not pass."
+                        "External isolation is disabled because the external check did not pass."
                     }
+                    "Ready modes: $readySummary. $extNote"
                 } else stringResource(R.string.probe_safety_body),
                 tone = if (probeGate.canMutateAccounts) BannerTone.SUCCESS else BannerTone.INFO,
                 modifier = Modifier.padding(horizontal = Spacing.md)
@@ -278,7 +283,11 @@ fun ProbeScreen(
                                     )
                                 }
                                 Text(
-                                    text = "sameDev=${pair.sameDevice} · plain=${pair.plainRenameOk} · noReplace=${pair.noReplaceOk} · exchange=${pair.exchangeOk}",
+                                    text = if (pair.key == "bind") {
+                                        "mountZygote=${pair.plainRenameOk} · unmountZygote=${pair.noReplaceOk} · extBind=${pair.exchangeOk}"
+                                    } else {
+                                        "sameDev=${pair.sameDevice} · plain=${pair.plainRenameOk} · noReplace=${pair.noReplaceOk} · exchange=${pair.exchangeOk}"
+                                    },
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
                                     color = c.labelSecondary
                                 )

@@ -100,7 +100,8 @@ object Validators {
         val trashRoots = listOf(
             "${paths.ceVault}/trash/",
             "${paths.deVault}/trash/",
-            "${paths.extVault}/trash/"
+            "${paths.extVault}/trash/",
+            "${paths.bindVault}/trash/"
         )
         if (trashRoots.any { clean.startsWith(it) && clean.length > it.length }) {
             return true
@@ -108,10 +109,18 @@ object Validators {
         val vaultRoots = listOf(
             "${paths.ceVault}/apps/",
             "${paths.deVault}/apps/",
-            "${paths.extVault}/apps/"
+            "${paths.extVault}/apps/",
+            "${paths.bindVault}/apps/"
         )
         if (vaultRoots.any { clean.startsWith(it) } && clean.endsWith(".part")) {
             return true
+        }
+        val bindAppsPrefix = "${paths.bindVault}/apps/"
+        if (clean.startsWith(bindAppsPrefix)) {
+            val rel = clean.removePrefix(bindAppsPrefix)
+            if (rel.split('/').any { it.endsWith(".part") }) {
+                return true
+            }
         }
         return false
     }

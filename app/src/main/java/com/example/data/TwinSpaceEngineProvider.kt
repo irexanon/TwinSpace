@@ -9,6 +9,7 @@ import com.example.domain.MetadataStore
 import com.example.domain.MigrationEngine
 import com.example.domain.ProbeGateState
 import com.example.domain.RecoveryEngine
+import com.example.domain.SwitchEngineMode
 import com.example.domain.SwitchStateMachine
 import com.example.domain.TrashManager
 import com.example.domain.VaultPaths
@@ -43,6 +44,9 @@ object TwinSpaceEngineProvider {
 
     private val initMutex = Mutex()
     private val globalVaultLock = Mutex()
+
+    @Volatile
+    var defaultSwitchMode: SwitchEngineMode = SwitchEngineMode.BIND_MOUNT
 
     @Volatile
     private var cachedBundle: VaultEngineBundle? = null
@@ -95,7 +99,8 @@ object TwinSpaceEngineProvider {
                 journalStore = journalStore,
                 metadataStore = metadataStore,
                 recoveryEngine = recoveryEngine,
-                probeGateProvider = gateProvider
+                probeGateProvider = gateProvider,
+                defaultSwitchModeProvider = { defaultSwitchMode }
             )
             VaultEngineBundle(
                 fs = fs,
