@@ -1099,7 +1099,7 @@ object CompatibilityProbe {
 
         fun cleanupAll(mountedTgt: String?, extMountedTgt: String?): Pair<Boolean, String> {
             val issues = mutableListOf<String>()
-            if (mountedTgt != null) service.unmountNamespaces(mountedTgt, false, false)
+            if (mountedTgt != null) service.unmountNamespaces(mountedTgt, true, false)
             if (extMountedTgt != null) service.unmountNamespaces(extMountedTgt, false, true)
             for (f in createdFiles.asReversed()) {
                 val st = statOf(service, f)
@@ -1170,7 +1170,7 @@ object CompatibilityProbe {
 
         val srcStat = statOf(service, srcDummy)
         val tgtStat = statOf(service, tgtDummy)
-        val mRc = service.bindMountNamespaces(srcDummy, tgtDummy, false, false)
+        val mRc = service.bindMountNamespaces(srcDummy, tgtDummy, true, false)
         val zygAfterMountRaw = service.statInZygote(tgtDummy)
         val zygMountErr = zygAfterMountRaw.getOrElse(0) { NativeFs.ERRNO_EINVAL.toLong() }.toInt()
         val zygMountDev = zygAfterMountRaw.getOrElse(1) { 0L }
@@ -1188,10 +1188,10 @@ object CompatibilityProbe {
             srcBeforeIno = srcStat.ino,
             dstAfterDev = if (zygMountErr == 0) zygMountDev else null,
             dstAfterIno = if (zygMountErr == 0) zygMountIno else null,
-            detail = if (mountOk) "Zygote namespace sees source dev+inode" else "Mount mismatch (rc=$mRc, zygIno=$zygMountIno expected=${srcStat.ino})"
+            detail = if (mountOk) "Zygote namespace sees source dev+inode" else "Mount mismatch (mRc=$mRc, zygErr=$zygMountErr, zygIno=$zygMountIno expected=${srcStat.ino})"
         )
 
-        val uRc = service.unmountNamespaces(tgtDummy, false, false)
+        val uRc = service.unmountNamespaces(tgtDummy, true, false)
         val zygAfterUnmountRaw = service.statInZygote(tgtDummy)
         val zygUnErr = zygAfterUnmountRaw.getOrElse(0) { NativeFs.ERRNO_EINVAL.toLong() }.toInt()
         val zygUnDev = zygAfterUnmountRaw.getOrElse(1) { 0L }

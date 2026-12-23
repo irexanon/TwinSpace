@@ -964,10 +964,8 @@ static int classify_proc_target(const char *pid_str, int include_ext, int *is_zy
         *is_zygote_primary = 2;
         return 1;
     }
-    if (strcmp(cmd_base, "webview_zygote") == 0 || strcmp(comm_base, "webview_zygote") == 0) {
-        return 1;
-    }
     if (strcmp(cmd_base, "installd") == 0 || strcmp(comm_base, "installd") == 0) {
+        *ephemeral_out = 1;
         return 1;
     }
     if (strcmp(cmd_base, "usap64") == 0 || strcmp(comm_base, "usap64") == 0 ||
@@ -983,6 +981,7 @@ static int classify_proc_target(const char *pid_str, int include_ext, int *is_zy
             strcmp(cmd_base, "com.google.android.providers.media.module") == 0 ||
             strcmp(cmd_base, "android.process.media") == 0 ||
             strcmp(cmd_base, "media.module") == 0) {
+            *ephemeral_out = 1;
             return 1;
         }
     }
@@ -1198,11 +1197,27 @@ static void compute_aliases(
         alias_list_t *out) {
     out->count = 0;
     struct stat st;
-    if (include_data_alias && strncmp(target, "/data/user/0/", 13) == 0) {
-        if (lstat("/data/data", &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) {
+    if (strncmp(target, "/data/user/0/", 13) == 0) {
+        const char *tail = target + 13;
+        if (include_data_alias && lstat("/data/data", &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) {
             char candidate[4096];
-            snprintf(candidate, sizeof(candidate), "/data/data/%s", target + 13);
+            snprintf(candidate, sizeof(candidate), "/data/data/%s", tail);
             add_alias_if_real_dir(out, candidate);
+        }
+        /*
+         * Android 11+ Zygote IsolateAppData mounts a fresh tmpfs over /data/user/0 and
+         * bind-mounts each app's CE folder from /data_mirror/data_ce/null/0/<pkg>.
+         * Always queue the mirror path so bind_mount_if_needed_safe checks it inside PID 1 / Zygote.
+         */
+        if (out->count < MAX_ALIAS_PATHS) {
+            snprintf(out->paths[out->count], sizeof(out->paths[out->count]), "/data_mirror/data_ce/null/0/%s", tail);
+            out->count++;
+        }
+    } else if (strncmp(target, "/data/user_de/0/", 16) == 0) {
+        const char *tail = target + 16;
+        if (out->count < MAX_ALIAS_PATHS) {
+            snprintf(out->paths[out->count], sizeof(out->paths[out->count]), "/data_mirror/data_de/null/0/%s", tail);
+            out->count++;
         }
     } else if (include_ext_targets && strncmp(target, "/data/media/0/Android/data/", 27) == 0) {
         static const char *EXT_BASES[] = {
