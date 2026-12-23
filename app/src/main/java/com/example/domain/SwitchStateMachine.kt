@@ -376,7 +376,10 @@ class SwitchStateMachine(
                     )
                 )
                 journal = journal.copy(quarantinedCeTrashId = qCeTrash)
-                journalStore.write(journal)
+                val qjRc = journalStore.write(journal)
+                if (qjRc != FileSystem.ERR_OK) {
+                    return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(qjRc), "Switch stopped safely.", qjRc)
+                }
             }
         }
         if (emptyDeRecreated) {
@@ -395,7 +398,10 @@ class SwitchStateMachine(
                     )
                 )
                 journal = journal.copy(quarantinedDeTrashId = qDeTrash)
-                journalStore.write(journal)
+                val qjRc = journalStore.write(journal)
+                if (qjRc != FileSystem.ERR_OK) {
+                    return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(qjRc), "Switch stopped safely.", qjRc)
+                }
             }
         }
 
@@ -420,6 +426,15 @@ class SwitchStateMachine(
         )
         if (ceSwap.isFailure) {
             val err = ceSwap.exceptionOrNull()!!
+            if (err is JournalWriteException) {
+                return@withLock fail(
+                    onStage,
+                    "Could not save recovery record",
+                    err.message.orEmpty(),
+                    "Switch stopped safely. Restart TwinSpace to recover.",
+                    err.errno
+                )
+            }
             val errCode = (err as? ErrnoException)?.errno ?: 0
             recoveryEngine.recoverIfNeeded()
             if (wasEnabledBefore) fs.enablePackage(safePkg)
@@ -452,6 +467,15 @@ class SwitchStateMachine(
         )
         if (deSwap.isFailure) {
             val err = deSwap.exceptionOrNull()!!
+            if (err is JournalWriteException) {
+                return@withLock fail(
+                    onStage,
+                    "Could not save recovery record",
+                    err.message.orEmpty(),
+                    "Switch stopped safely. Restart TwinSpace to recover.",
+                    err.errno
+                )
+            }
             val errCode = (err as? ErrnoException)?.errno ?: 0
             recoveryEngine.recoverIfNeeded()
             if (wasEnabledBefore) fs.enablePackage(safePkg)
@@ -483,6 +507,15 @@ class SwitchStateMachine(
             )
             if (extSwap.isFailure) {
                 val err = extSwap.exceptionOrNull()!!
+                if (err is JournalWriteException) {
+                    return@withLock fail(
+                        onStage,
+                        "Could not save recovery record",
+                        err.message.orEmpty(),
+                        "Switch stopped safely. Restart TwinSpace to recover.",
+                        err.errno
+                    )
+                }
                 val errCode = (err as? ErrnoException)?.errno ?: 0
                 recoveryEngine.recoverIfNeeded()
                 if (wasEnabledBefore) fs.enablePackage(safePkg)
@@ -502,7 +535,10 @@ class SwitchStateMachine(
             deActivated = true,
             extActivated = swapExt
         )
-        journalStore.write(journal)
+        val actJournalRc = journalStore.write(journal)
+        if (actJournalRc != FileSystem.ERR_OK) {
+            return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(actJournalRc), "Switch stopped safely. Restart TwinSpace to recover.", actJournalRc)
+        }
         onStage(SwitchStage.ACTIVATED)
         crashHook("SWITCH_ACTIVATED")
 
@@ -530,7 +566,10 @@ class SwitchStateMachine(
             }
         }
         journal = journal.copy(phase = "LABELED")
-        journalStore.write(journal)
+        val lblJournalRc = journalStore.write(journal)
+        if (lblJournalRc != FileSystem.ERR_OK) {
+            return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(lblJournalRc), "Switch stopped safely. Restart TwinSpace to recover.", lblJournalRc)
+        }
         crashHook("SWITCH_LABELED")
 
         // VERIFIED: confirm live dirs exist and match intended device+inode (when previously parked).
@@ -556,7 +595,10 @@ class SwitchStateMachine(
         }
 
         journal = journal.copy(phase = "VERIFIED")
-        journalStore.write(journal)
+        val verJournalRc = journalStore.write(journal)
+        if (verJournalRc != FileSystem.ERR_OK) {
+            return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(verJournalRc), "Switch stopped safely. Restart TwinSpace to recover.", verJournalRc)
+        }
         crashHook("SWITCH_VERIFIED")
 
         // COMMITTED: write metadata atomically, clear journal, re-enable app ONLY if enabled before.
@@ -597,14 +639,23 @@ class SwitchStateMachine(
         }
 
         crashHook("SWITCH_META_WRITTEN")
-        journalStore.clear()
-        onStage(SwitchStage.COMMITTED)
-
         if (wasEnabledBefore) {
             fs.enablePackage(safePkg)
-            if (launchAfter) {
-                fs.launchPackage(safePkg)
-            }
+        }
+        val clearRc = journalStore.clear()
+        if (clearRc != FileSystem.ERR_OK) {
+            return@withLock fail(
+                onStage,
+                "Could not clear recovery record",
+                fs.errnoName(clearRc),
+                "Switch finished; restart TwinSpace to finish cleanup.",
+                clearRc
+            )
+        }
+        onStage(SwitchStage.COMMITTED)
+
+        if (wasEnabledBefore && launchAfter) {
+            fs.launchPackage(safePkg)
         }
 
         EngineResult.Ok(updatedMeta, durationMs = elapsedMs(startedNs), warning = extWarning)
@@ -666,7 +717,16 @@ class SwitchStateMachine(
             trashId = trashId,
             startedAtMs = clockMs()
         )
-        journalStore.write(journal)
+        val resetJournalRc = journalStore.write(journal)
+        if (resetJournalRc != FileSystem.ERR_OK) {
+            if (isActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock EngineResult.Err(
+                "Could not save recovery record",
+                fs.errnoName(resetJournalRc),
+                "Reset stopped safely. No data was moved.",
+                resetJournalRc
+            )
+        }
 
         val sizeBytes = TreeOps.computeDirSize(fs, cePath) +
             TreeOps.computeDirSize(fs, dePath) +
@@ -763,7 +823,7 @@ class SwitchStateMachine(
             ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
 
         val trashId = trashManager.newTrashId(clockMs())
-        journalStore.write(
+        val deleteJournalRc = journalStore.write(
             JournalEntry(
                 opId = UUID.randomUUID().toString().replace("-", "").take(12),
                 operation = JournalOperation.DELETE_SLOT,
@@ -775,6 +835,14 @@ class SwitchStateMachine(
                 startedAtMs = clockMs()
             )
         )
+        if (deleteJournalRc != FileSystem.ERR_OK) {
+            return@withLock EngineResult.Err(
+                "Could not save recovery record",
+                fs.errnoName(deleteJournalRc),
+                "Delete stopped safely. No data was moved.",
+                deleteJournalRc
+            )
+        }
 
         val cePath = paths.slotCe(safePkg, safeSlot)
         val dePath = paths.slotDe(safePkg, safeSlot)
@@ -866,7 +934,7 @@ class SwitchStateMachine(
             val now = clockMs()
             var trashedCount = 0
 
-            journalStore.write(
+            val removeJournalRc = journalStore.write(
                 JournalEntry(
                     opId = UUID.randomUUID().toString().replace("-", "").take(12),
                     operation = JournalOperation.REMOVE_APP,
@@ -877,6 +945,14 @@ class SwitchStateMachine(
                     startedAtMs = now
                 )
             )
+            if (removeJournalRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not save recovery record",
+                    fs.errnoName(removeJournalRc),
+                    "Remove stopped safely. No data was moved.",
+                    removeJournalRc
+                )
+            }
 
             for (slot in others) {
                 val trashId = trashManager.newTrashId(clockMs())
@@ -934,8 +1010,8 @@ class SwitchStateMachine(
         allowExchange: Boolean,
         uid: Int,
         ctx: String,
-        onParked: () -> Unit,
-        onActivated: () -> Unit
+        onParked: () -> Int,
+        onActivated: () -> Int
     ): Result<Unit> {
         val liveExists = fs.lstat(live).exists
         val targetExists = fs.lstat(parkedTo).exists
@@ -954,8 +1030,10 @@ class SwitchStateMachine(
                         return Result.failure(ErrnoException(mvRc, fs.errnoName(mvRc)))
                     }
                     fsyncParentOf(live); fsyncParentOf(parkedFrom)
-                    onParked()
-                    onActivated()
+                    val pRc = onParked()
+                    if (pRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(pRc, fs.errnoName(pRc)))
+                    val aRc = onActivated()
+                    if (aRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(aRc, fs.errnoName(aRc)))
                     return Result.success(Unit)
                 }
                 if (exRc != FileSystem.ERR_ENOSYS && exRc != FileSystem.ERR_EINVAL) {
@@ -969,7 +1047,8 @@ class SwitchStateMachine(
                 return Result.failure(ErrnoException(parkRc, fs.errnoName(parkRc)))
             }
             fsyncParentOf(parkedFrom)
-            onParked()
+            val pRc = onParked()
+            if (pRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(pRc, fs.errnoName(pRc)))
             crashHook("SWITCH_TWO_RENAME_AFTER_PARK")
 
             val actRc = moveNoReplace(parkedTo, live)
@@ -977,7 +1056,8 @@ class SwitchStateMachine(
                 return Result.failure(ErrnoException(actRc, fs.errnoName(actRc)))
             }
             fsyncParentOf(live)
-            onActivated()
+            val aRc = onActivated()
+            if (aRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(aRc, fs.errnoName(aRc)))
             return Result.success(Unit)
         }
 
@@ -988,7 +1068,8 @@ class SwitchStateMachine(
                 return Result.failure(ErrnoException(parkRc, fs.errnoName(parkRc)))
             }
             fsyncParentOf(parkedFrom)
-            onParked()
+            val pRc = onParked()
+            if (pRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(pRc, fs.errnoName(pRc)))
 
             val mkRc = fs.mkdirSingle(live, 0b111_000_000)
             if (mkRc != FileSystem.ERR_OK) {
@@ -997,19 +1078,22 @@ class SwitchStateMachine(
             if (uid > 10000) fs.lchownNoFollow(live, uid, uid)
             if (ctx.isNotBlank()) fs.lsetSelinuxContext(live, ctx)
             fsyncParentOf(live)
-            onActivated()
+            val aRc = onActivated()
+            if (aRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(aRc, fs.errnoName(aRc)))
             return Result.success(Unit)
         }
 
         if (!liveExists && targetExists) {
             // Live was missing (e.g. quarantined empty folder) — activate parked target directly.
-            onParked()
+            val pRc = onParked()
+            if (pRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(pRc, fs.errnoName(pRc)))
             val actRc = moveNoReplace(parkedTo, live)
             if (actRc != FileSystem.ERR_OK) {
                 return Result.failure(ErrnoException(actRc, fs.errnoName(actRc)))
             }
             fsyncParentOf(live)
-            onActivated()
+            val aRc = onActivated()
+            if (aRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(aRc, fs.errnoName(aRc)))
             return Result.success(Unit)
         }
 
@@ -1020,8 +1104,10 @@ class SwitchStateMachine(
             if (ctx.isNotBlank()) fs.lsetSelinuxContext(live, ctx)
             fsyncParentOf(live)
         }
-        onParked()
-        onActivated()
+        val pRc = onParked()
+        if (pRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(pRc, fs.errnoName(pRc)))
+        val aRc = onActivated()
+        if (aRc != FileSystem.ERR_OK) return Result.failure(JournalWriteException(aRc, fs.errnoName(aRc)))
         return Result.success(Unit)
     }
 
@@ -1053,5 +1139,6 @@ class SwitchStateMachine(
         return EngineResult.Err(title, detail, nextStep, errno)
     }
 
-    private class ErrnoException(val errno: Int, message: String) : RuntimeException(message)
+    private open class ErrnoException(val errno: Int, message: String) : RuntimeException(message)
+    private class JournalWriteException(errno: Int, message: String) : ErrnoException(errno, message)
 }

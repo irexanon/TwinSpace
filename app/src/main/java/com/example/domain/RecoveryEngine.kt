@@ -37,8 +37,13 @@ class RecoveryEngine(
             JournalOperation.RESTORE -> recoverStagedCopy(entry)
             JournalOperation.MIGRATE -> recoverMigration(entry)
         }
-        // Always ensure target app isn't stranded disabled if it was enabled beforehand.
-        if (entry.packageName.isNotBlank() && Validators.isValidPackageName(entry.packageName)) {
+        // Only re-enable for non-SWITCH operations here; SWITCH handles safe re-enable
+        // strictly after layout verification and BEFORE clearing the journal so a crash
+        // after unlinkFile(journal.json) never leaves the target app disabled.
+        if (entry.operation != JournalOperation.SWITCH &&
+            entry.packageName.isNotBlank() &&
+            Validators.isValidPackageName(entry.packageName)
+        ) {
             if (entry.wasEnabledBefore && !fs.isPackageEnabled(entry.packageName)) {
                 fs.enablePackage(entry.packageName)
             }
@@ -46,52 +51,135 @@ class RecoveryEngine(
         return report
     }
 
+    private enum class ScopeState {
+        OLD,
+        NEW,
+        MID_EXCHANGE,
+        PARKED_ONLY,
+        UNKNOWN
+    }
+
+    private data class ScopeSpec(
+        val name: String,
+        val live: String,
+        val parkedFrom: String,
+        val parkedFromTmp: String,
+        val parkedTo: String,
+        val fromIno: FileInode?,
+        val toIno: FileInode?,
+        val ctx: String
+    )
+
     private fun recoverSwitch(entry: JournalEntry): RecoveryReport {
         val pkg = Validators.validatePackageName(entry.packageName)
         val fromId = Validators.validateSlotId(entry.fromSlotId)
         val toId = Validators.validateSlotId(entry.toSlotId)
         val meta = metadataStore.readOrRebuild(pkg)
-            ?: return clearAndReport(entry, "Cleared orphan switch journal for $pkg")
+            ?: return RecoveryReport(
+                didRecover = false,
+                summary = "Recovery paused for $pkg: metadata missing",
+                warning = "Journal preserved because vault metadata could not be read or rebuilt."
+            )
 
         if (entry.phase == "LOCKING") {
-            return clearAndReport(entry, "Recovered interrupted app lock for $pkg")
+            if (entry.wasEnabledBefore && !fs.isPackageEnabled(pkg)) {
+                fs.enablePackage(pkg)
+            }
+            val clrRc = journalStore.clear()
+            if (clrRc != FileSystem.ERR_OK) {
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = "Could not clear lock journal for $pkg",
+                    warning = "Journal clear failed: ${fs.errnoName(clrRc)}"
+                )
+            }
+            return RecoveryReport(didRecover = true, summary = "Recovered interrupted app lock for $pkg")
         }
 
-        // Ensure target is stopped while rearranging directories.
+        // Ensure target is stopped while inspecting and rearranging directories.
         fs.forceStopPackage(pkg)
 
-        val liveCe = paths.liveCe(pkg)
-        val liveDe = paths.liveDe(pkg)
-        val liveExt = paths.liveExt(pkg)
+        val scopes = buildList {
+            add(
+                ScopeSpec(
+                    name = "ce",
+                    live = paths.liveCe(pkg),
+                    parkedFrom = paths.slotCe(pkg, fromId),
+                    parkedFromTmp = paths.slotCeTmp(pkg, fromId),
+                    parkedTo = paths.slotCe(pkg, toId),
+                    fromIno = if (entry.quarantinedCeTrashId.isNotBlank()) null else entry.liveCeInodeBefore,
+                    toIno = entry.targetCeInodeBefore,
+                    ctx = entry.capturedCeCtx
+                )
+            )
+            add(
+                ScopeSpec(
+                    name = "de",
+                    live = paths.liveDe(pkg),
+                    parkedFrom = paths.slotDe(pkg, fromId),
+                    parkedFromTmp = paths.slotDeTmp(pkg, fromId),
+                    parkedTo = paths.slotDe(pkg, toId),
+                    fromIno = if (entry.quarantinedDeTrashId.isNotBlank()) null else entry.liveDeInodeBefore,
+                    toIno = entry.targetDeInodeBefore,
+                    ctx = entry.capturedDeCtx
+                )
+            )
+            if (entry.swapExt) {
+                add(
+                    ScopeSpec(
+                        name = "ext",
+                        live = paths.liveExt(pkg),
+                        parkedFrom = paths.slotExt(pkg, fromId),
+                        parkedFromTmp = paths.slotExtTmp(pkg, fromId),
+                        parkedTo = paths.slotExt(pkg, toId),
+                        fromIno = if (entry.quarantinedExtTrashId.isNotBlank()) null else entry.liveExtInodeBefore,
+                        toIno = entry.targetExtInodeBefore,
+                        ctx = entry.capturedExtCtx
+                    )
+                )
+            }
+        }
 
-        val fromCe = paths.slotCe(pkg, fromId)
-        val fromDe = paths.slotDe(pkg, fromId)
-        val fromExt = paths.slotExt(pkg, fromId)
-        val fromCeTmp = paths.slotCeTmp(pkg, fromId)
-        val fromDeTmp = paths.slotDeTmp(pkg, fromId)
-        val fromExtTmp = paths.slotExtTmp(pkg, fromId)
+        val initialStates = scopes.associateWith { classifyScope(it) }
+        val unknownScopes = initialStates.filterValues { it == ScopeState.UNKNOWN }.keys
+        if (unknownScopes.isNotEmpty()) {
+            val names = unknownScopes.joinToString(", ") { it.name.uppercase() }
+            return RecoveryReport(
+                didRecover = false,
+                summary = "Recovery paused for $pkg",
+                warning = "Unexpected folder layout detected for scope(s): $names. Journal preserved so no data is lost."
+            )
+        }
 
-        val toCe = paths.slotCe(pkg, toId)
-        val toDe = paths.slotDe(pkg, toId)
-        val toExt = paths.slotExt(pkg, toId)
+        val allNew = scopes.all { s ->
+            val st = initialStates[s]
+            st == ScopeState.NEW || (s.fromIno == null && s.toIno == null && st == ScopeState.OLD)
+        }
+        val postActivationPhase = entry.phase in setOf("ACTIVATED", "LABELED", "VERIFIED", "COMMITTED")
+        val rollForward = postActivationPhase || allNew
 
-        val allActivated = (entry.ceActivated || (!fs.lstat(toCe).exists && fs.lstat(liveCe).exists && fs.lstat(fromCe).exists)) &&
-            (entry.deActivated || (!fs.lstat(toDe).exists && fs.lstat(liveDe).exists && fs.lstat(fromDe).exists)) &&
-            (!entry.swapExt || entry.extActivated || (!fs.lstat(toExt).exists && fs.lstat(liveExt).exists && fs.lstat(fromExt).exists))
+        val uid = resolveUid(pkg, entry.capturedUid)
 
-        // If we already crossed activation (all intended target dirs are live or parked), ROLL FORWARD!
-        if (entry.phase in setOf("ACTIVATED", "LABELED", "VERIFIED", "COMMITTED") || allActivated) {
-            finalizeTmpRename(fromCeTmp, fromCe, paths.slotsDirCe(pkg))
-            finalizeTmpRename(fromDeTmp, fromDe, paths.slotsDirDe(pkg))
-            if (entry.swapExt) finalizeTmpRename(fromExtTmp, fromExt, paths.slotsDirExt(pkg))
+        if (rollForward) {
+            for (s in scopes) {
+                if (!rollForwardScope(pkg, s, uid)) {
+                    return RecoveryReport(
+                        didRecover = false,
+                        summary = "Recovery paused for $pkg",
+                        warning = "Could not complete roll-forward for ${s.name.uppercase()}. Journal preserved."
+                    )
+                }
+            }
 
-            // Ensure live dirs exist and are labeled correctly for the current UID.
-            val uid = resolveUid(pkg, entry.capturedUid)
-            if (uid > 10000) {
-                ensureEmptyDirIfMissing(liveCe, uid, entry.capturedCeCtx)
-                ensureEmptyDirIfMissing(liveDe, uid, entry.capturedDeCtx)
-                TreeOps.relabelRecursive(fs, liveCe, uid, uid, entry.capturedCeCtx)
-                TreeOps.relabelRecursive(fs, liveDe, uid, uid, entry.capturedDeCtx)
+            // Strictly verify every single scope matches NEW before touching metadata or clearing journal.
+            val unverified = scopes.filterNot { isVerifiedNew(it) }
+            if (unverified.isNotEmpty()) {
+                val names = unverified.joinToString(", ") { it.name.uppercase() }
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = "Recovery verification failed for $pkg",
+                    warning = "Post-switch layout could not be verified for: $names. Journal preserved."
+                )
             }
 
             val now = System.currentTimeMillis()
@@ -105,86 +193,352 @@ class RecoveryEngine(
                             lastCeContext = entry.capturedCeCtx.ifBlank { slot.lastCeContext },
                             lastDeContext = entry.capturedDeCtx.ifBlank { slot.lastDeContext },
                             lastExtContext = entry.capturedExtCtx.ifBlank { slot.lastExtContext },
-                            ceInode = fs.lstat(liveCe).toInode(),
-                            deInode = fs.lstat(liveDe).toInode(),
-                            extInode = if (entry.swapExt) fs.lstat(liveExt).toInode() else slot.extInode,
+                            ceInode = fs.lstat(paths.liveCe(pkg)).toInode(),
+                            deInode = fs.lstat(paths.liveDe(pkg)).toInode(),
+                            extInode = if (entry.swapExt) fs.lstat(paths.liveExt(pkg)).toInode() else slot.extInode,
                             lastUsedAtMs = now
                         )
                         fromId -> slot.copy(
                             isActive = false,
-                            ceInode = fs.lstat(fromCe).toInode(),
-                            deInode = fs.lstat(fromDe).toInode(),
-                            extInode = if (entry.swapExt) fs.lstat(fromExt).toInode() else slot.extInode
+                            ceInode = fs.lstat(paths.slotCe(pkg, fromId)).toInode(),
+                            deInode = fs.lstat(paths.slotDe(pkg, fromId)).toInode(),
+                            extInode = if (entry.swapExt) fs.lstat(paths.slotExt(pkg, fromId)).toInode() else slot.extInode
                         )
                         else -> slot.copy(isActive = false)
                     }
                 }
             )
-            metadataStore.write(updated)
-            journalStore.clear()
+            val metaRc = metadataStore.write(updated)
+            if (metaRc != FileSystem.ERR_OK) {
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = "Could not save recovered metadata for $pkg",
+                    warning = "Metadata write failed (${fs.errnoName(metaRc)}). Journal preserved."
+                )
+            }
+            if (entry.wasEnabledBefore && !fs.isPackageEnabled(pkg)) {
+                fs.enablePackage(pkg)
+            }
+            val clrRc = journalStore.clear()
+            if (clrRc != FileSystem.ERR_OK) {
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = "Could not clear recovery journal for $pkg",
+                    warning = "Journal clear failed (${fs.errnoName(clrRc)})."
+                )
+            }
             return RecoveryReport(
                 didRecover = true,
                 summary = "Completed interrupted switch for $pkg safely"
             )
         }
 
-        // If a crash happened strictly BETWEEN RENAME_EXCHANGE and moveNoReplace(parkedTo, parkedFrom),
-        // `live` currently holds targetInodeBefore and `parkedTo` holds liveInodeBefore while `parkedFrom` does not exist.
-        // Swap them back atomically with RENAME_EXCHANGE so no data is ever lost or mixed.
-        undoMidExchangeIfNeeded(liveCe, toCe, fromCe, entry.liveCeInodeBefore, entry.targetCeInodeBefore)
-        undoMidExchangeIfNeeded(liveDe, toDe, fromDe, entry.liveDeInodeBefore, entry.targetDeInodeBefore)
-        if (entry.swapExt) {
-            undoMidExchangeIfNeeded(liveExt, toExt, fromExt, entry.liveExtInodeBefore, entry.targetExtInodeBefore)
-        }
-
-        // Otherwise ROLL BACK: restore any parked/tmp folders back to live without overwriting!
-        quarantineEmptyRecreatedLiveIfNeeded(pkg, "ce", liveCe, entry.liveCeInodeBefore)
-        quarantineEmptyRecreatedLiveIfNeeded(pkg, "de", liveDe, entry.liveDeInodeBefore)
-        if (entry.swapExt) {
-            quarantineEmptyRecreatedLiveIfNeeded(pkg, "ext", liveExt, entry.liveExtInodeBefore)
-        }
-
-        // Move back CE
-        if (!fs.lstat(liveCe).exists) {
-            when {
-                entry.ceParked && fs.lstat(fromCeTmp).exists -> moveNoReplace(fromCeTmp, liveCe)
-                entry.ceParked && fs.lstat(fromCe).exists -> moveNoReplace(fromCe, liveCe)
-            }
-        }
-        // Move back DE
-        if (!fs.lstat(liveDe).exists) {
-            when {
-                entry.deParked && fs.lstat(fromDeTmp).exists -> moveNoReplace(fromDeTmp, liveDe)
-                entry.deParked && fs.lstat(fromDe).exists -> moveNoReplace(fromDe, liveDe)
-            }
-        }
-        // Move back EXT
-        if (entry.swapExt && !fs.lstat(liveExt).exists) {
-            when {
-                entry.extParked && fs.lstat(fromExtTmp).exists -> moveNoReplace(fromExtTmp, liveExt)
-                entry.extParked && fs.lstat(fromExt).exists -> moveNoReplace(fromExt, liveExt)
+        // ROLL BACK every scope strictly back to OLD based on actual device+inode.
+        for (s in scopes) {
+            if (!rollbackScope(pkg, s, uid)) {
+                return RecoveryReport(
+                    didRecover = false,
+                    summary = "Recovery paused for $pkg",
+                    warning = "Could not restore ${s.name.uppercase()} to its original state. Journal preserved."
+                )
             }
         }
 
-        // If target dir had been moved into live before a rollback, move it back to parked slot!
-        rollbackActivatedScopeIfNeeded(liveCe, toCe, fromCeTmp, fromCe, entry.ceActivated, entry.targetCeInodeBefore)
-        rollbackActivatedScopeIfNeeded(liveDe, toDe, fromDeTmp, fromDe, entry.deActivated, entry.targetDeInodeBefore)
-        if (entry.swapExt) {
-            rollbackActivatedScopeIfNeeded(liveExt, toExt, fromExtTmp, fromExt, entry.extActivated, entry.targetExtInodeBefore)
+        // Strictly verify every single scope matches OLD before touching metadata or clearing journal.
+        val unverified = scopes.filterNot { isVerifiedOld(it) }
+        if (unverified.isNotEmpty()) {
+            val names = unverified.joinToString(", ") { it.name.uppercase() }
+            return RecoveryReport(
+                didRecover = false,
+                summary = "Recovery verification failed for $pkg",
+                warning = "Pre-switch layout could not be verified for: $names. Journal preserved."
+            )
         }
 
-        val uid = resolveUid(pkg, entry.capturedUid)
-        if (uid > 10000) {
-            if (fs.lstat(liveCe).isDir) TreeOps.relabelRecursive(fs, liveCe, uid, uid, entry.capturedCeCtx)
-            if (fs.lstat(liveDe).isDir) TreeOps.relabelRecursive(fs, liveDe, uid, uid, entry.capturedDeCtx)
+        val restoredMeta = meta.copy(
+            activeSlotId = fromId,
+            slots = meta.slots.map { slot ->
+                when (slot.id) {
+                    fromId -> slot.copy(
+                        isActive = true,
+                        ceInode = fs.lstat(paths.liveCe(pkg)).toInode(),
+                        deInode = fs.lstat(paths.liveDe(pkg)).toInode(),
+                        extInode = if (entry.swapExt) fs.lstat(paths.liveExt(pkg)).toInode() else slot.extInode
+                    )
+                    toId -> slot.copy(
+                        isActive = false,
+                        ceInode = fs.lstat(paths.slotCe(pkg, toId)).toInode(),
+                        deInode = fs.lstat(paths.slotDe(pkg, toId)).toInode(),
+                        extInode = if (entry.swapExt) fs.lstat(paths.slotExt(pkg, toId)).toInode() else slot.extInode
+                    )
+                    else -> slot.copy(isActive = false)
+                }
+            }
+        )
+        val metaRc = metadataStore.write(restoredMeta)
+        if (metaRc != FileSystem.ERR_OK) {
+            return RecoveryReport(
+                didRecover = false,
+                summary = "Could not save restored metadata for $pkg",
+                warning = "Metadata write failed (${fs.errnoName(metaRc)}). Journal preserved."
+            )
         }
-
-        metadataStore.write(meta.copy(activeSlotId = fromId))
-        journalStore.clear()
+        if (entry.wasEnabledBefore && !fs.isPackageEnabled(pkg)) {
+            fs.enablePackage(pkg)
+        }
+        val clrRc = journalStore.clear()
+        if (clrRc != FileSystem.ERR_OK) {
+            return RecoveryReport(
+                didRecover = false,
+                summary = "Could not clear recovery journal for $pkg",
+                warning = "Journal clear failed (${fs.errnoName(clrRc)})."
+            )
+        }
         return RecoveryReport(
             didRecover = true,
             summary = "Rolled back interrupted switch for $pkg safely"
         )
+    }
+
+    private fun classifyScope(s: ScopeSpec): ScopeState {
+        val liveSt = fs.lstat(s.live)
+        val fromSt = fs.lstat(s.parkedFrom)
+        val tmpSt = fs.lstat(s.parkedFromTmp)
+        val toSt = fs.lstat(s.parkedTo)
+
+        // Never follow or accept symlinks anywhere in a switch scope.
+        if (liveSt.isSymlink || fromSt.isSymlink || tmpSt.isSymlink || toSt.isSymlink) {
+            return ScopeState.UNKNOWN
+        }
+        // Reject conflicting parkedFrom & parkedFromTmp existing simultaneously.
+        if (fromSt.exists && tmpSt.exists) {
+            return ScopeState.UNKNOWN
+        }
+        // Any existing path must be a directory.
+        if ((liveSt.exists && !liveSt.isDir) ||
+            (fromSt.exists && !fromSt.isDir) ||
+            (tmpSt.exists && !tmpSt.isDir) ||
+            (toSt.exists && !toSt.isDir)
+        ) {
+            return ScopeState.UNKNOWN
+        }
+
+        val liveIno = liveSt.toInode()
+        val fromParkedIno = fromSt.toInode()
+        val tmpIno = tmpSt.toInode()
+        val toParkedIno = toSt.toInode()
+        val anyFromParked = fromSt.exists || tmpSt.exists
+        val hasFromAtParked = s.fromIno != null &&
+            ((fromParkedIno == s.fromIno && !tmpSt.exists) || (tmpIno == s.fromIno && !fromSt.exists))
+
+        fun liveIsAbsentOrEmptyForeign(): Boolean {
+            if (!liveSt.exists) return true
+            return liveSt.isDir &&
+                liveIno != s.fromIno &&
+                liveIno != s.toIno &&
+                TreeOps.isDirectoryEffectivelyEmpty(fs, s.live)
+        }
+
+        val fromIno = s.fromIno
+        val toIno = s.toIno
+        return when {
+            fromIno != null && toIno != null -> when {
+                liveIno == fromIno && toParkedIno == toIno && !anyFromParked -> ScopeState.OLD
+                liveIno == toIno && hasFromAtParked && !toSt.exists -> ScopeState.NEW
+                liveIno == toIno && toParkedIno == fromIno && !anyFromParked -> ScopeState.MID_EXCHANGE
+                hasFromAtParked && toParkedIno == toIno && liveIsAbsentOrEmptyForeign() -> ScopeState.PARKED_ONLY
+                else -> ScopeState.UNKNOWN
+            }
+            fromIno != null && toIno == null -> when {
+                liveIno == fromIno && !anyFromParked && !toSt.exists -> ScopeState.OLD
+                hasFromAtParked && !toSt.exists && liveSt.isDir && liveIno != fromIno -> ScopeState.NEW
+                hasFromAtParked && !toSt.exists && !liveSt.exists -> ScopeState.PARKED_ONLY
+                else -> ScopeState.UNKNOWN
+            }
+            fromIno == null && toIno != null -> when {
+                toParkedIno == toIno && !anyFromParked && liveIsAbsentOrEmptyForeign() -> ScopeState.OLD
+                liveIno == toIno && !toSt.exists && !anyFromParked -> ScopeState.NEW
+                else -> ScopeState.UNKNOWN
+            }
+            else -> when {
+                !anyFromParked && !toSt.exists &&
+                    (!liveSt.exists || (liveSt.isDir && TreeOps.isDirectoryEffectivelyEmpty(fs, s.live))) -> ScopeState.OLD
+                else -> ScopeState.UNKNOWN
+            }
+        }
+    }
+
+    private fun isVerifiedOld(s: ScopeSpec): Boolean {
+        val liveSt = fs.lstat(s.live)
+        val fromSt = fs.lstat(s.parkedFrom)
+        val tmpSt = fs.lstat(s.parkedFromTmp)
+        val toSt = fs.lstat(s.parkedTo)
+        if (liveSt.isSymlink || fromSt.isSymlink || tmpSt.isSymlink || toSt.isSymlink) return false
+        if (fromSt.exists || tmpSt.exists) return false
+
+        val fromOk = if (s.fromIno != null) {
+            liveSt.isDir && liveSt.toInode() == s.fromIno
+        } else {
+            !liveSt.exists || (liveSt.isDir && liveSt.toInode() != s.toIno && TreeOps.isDirectoryEffectivelyEmpty(fs, s.live))
+        }
+        val toOk = if (s.toIno != null) {
+            toSt.isDir && toSt.toInode() == s.toIno
+        } else {
+            !toSt.exists
+        }
+        return fromOk && toOk
+    }
+
+    private fun isVerifiedNew(s: ScopeSpec): Boolean {
+        val liveSt = fs.lstat(s.live)
+        val fromSt = fs.lstat(s.parkedFrom)
+        val tmpSt = fs.lstat(s.parkedFromTmp)
+        val toSt = fs.lstat(s.parkedTo)
+        if (liveSt.isSymlink || fromSt.isSymlink || tmpSt.isSymlink || toSt.isSymlink) return false
+        if (tmpSt.exists || toSt.exists) return false
+
+        val fromOk = if (s.fromIno != null) {
+            fromSt.isDir && fromSt.toInode() == s.fromIno
+        } else {
+            !fromSt.exists
+        }
+        val toOk = if (s.toIno != null) {
+            liveSt.isDir && liveSt.toInode() == s.toIno
+        } else {
+            !liveSt.exists || (liveSt.isDir && liveSt.toInode() != s.fromIno)
+        }
+        return fromOk && toOk
+    }
+
+    private fun rollbackScope(pkg: String, s: ScopeSpec, uid: Int): Boolean {
+        when (classifyScope(s)) {
+            ScopeState.OLD -> Unit
+            ScopeState.MID_EXCHANGE -> {
+                val rc = fs.renameAt2(s.live, s.parkedTo, FileSystem.RENAME_EXCHANGE)
+                if (rc != FileSystem.ERR_OK) return false
+                fsyncParentOf(s.live)
+                fsyncParentOf(s.parkedTo)
+            }
+            ScopeState.PARKED_ONLY -> {
+                if (fs.lstat(s.live).exists) {
+                    if (!quarantineEmptyRecreatedLiveIfNeeded(pkg, s.name, s.live, s.fromIno, s.toIno)) {
+                        return false
+                    }
+                    if (fs.lstat(s.live).exists) return false
+                }
+                val src = if (fs.lstat(s.parkedFromTmp).exists) s.parkedFromTmp else s.parkedFrom
+                val rc = moveNoReplace(src, s.live)
+                if (rc != FileSystem.ERR_OK) return false
+                fsyncParentOf(s.live)
+                fsyncParentOf(src)
+            }
+            ScopeState.NEW -> {
+                if (s.fromIno != null && s.toIno != null) {
+                    val mvTo = moveNoReplace(s.live, s.parkedTo)
+                    if (mvTo != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.parkedTo)
+                    val src = if (fs.lstat(s.parkedFromTmp).exists) s.parkedFromTmp else s.parkedFrom
+                    val mvFrom = moveNoReplace(src, s.live)
+                    if (mvFrom != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.live)
+                    fsyncParentOf(src)
+                } else if (s.fromIno != null && s.toIno == null) {
+                    if (fs.lstat(s.live).exists) {
+                        if (!quarantineEmptyRecreatedLiveIfNeeded(pkg, s.name, s.live, s.fromIno, s.toIno)) {
+                            return false
+                        }
+                        if (fs.lstat(s.live).exists) return false
+                    }
+                    val src = if (fs.lstat(s.parkedFromTmp).exists) s.parkedFromTmp else s.parkedFrom
+                    val mvFrom = moveNoReplace(src, s.live)
+                    if (mvFrom != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.live)
+                    fsyncParentOf(src)
+                } else if (s.fromIno == null && s.toIno != null) {
+                    val mvTo = moveNoReplace(s.live, s.parkedTo)
+                    if (mvTo != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.parkedTo)
+                }
+            }
+            ScopeState.UNKNOWN -> return false
+        }
+
+        if (!isVerifiedOld(s)) return false
+        relabelLiveIfNeeded(s, uid)
+        return true
+    }
+
+    private fun rollForwardScope(pkg: String, s: ScopeSpec, uid: Int): Boolean {
+        when (classifyScope(s)) {
+            ScopeState.NEW -> {
+                if (!finalizeTmpRename(s.parkedFromTmp, s.parkedFrom, s.parkedFrom.substringBeforeLast('/'))) {
+                    return false
+                }
+                if (s.toIno == null && uid > 10000 && s.name != "ext") {
+                    ensureEmptyDirIfMissing(s.live, uid, s.ctx)
+                }
+            }
+            ScopeState.MID_EXCHANGE -> {
+                val mvRc = moveNoReplace(s.parkedTo, s.parkedFrom)
+                if (mvRc != FileSystem.ERR_OK) return false
+                fsyncParentOf(s.parkedFrom)
+                fsyncParentOf(s.parkedTo)
+            }
+            ScopeState.PARKED_ONLY -> {
+                if (!finalizeTmpRename(s.parkedFromTmp, s.parkedFrom, s.parkedFrom.substringBeforeLast('/'))) {
+                    return false
+                }
+                if (s.toIno != null) {
+                    if (fs.lstat(s.live).exists) {
+                        if (!quarantineEmptyRecreatedLiveIfNeeded(pkg, s.name, s.live, s.fromIno, s.toIno)) {
+                            return false
+                        }
+                        if (fs.lstat(s.live).exists) return false
+                    }
+                    val mvRc = moveNoReplace(s.parkedTo, s.live)
+                    if (mvRc != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.live)
+                    fsyncParentOf(s.parkedTo)
+                } else if (uid > 10000 && s.name != "ext") {
+                    ensureEmptyDirIfMissing(s.live, uid, s.ctx)
+                }
+            }
+            ScopeState.OLD -> {
+                if (s.fromIno == null && s.toIno != null) {
+                    if (fs.lstat(s.live).exists) {
+                        if (!quarantineEmptyRecreatedLiveIfNeeded(pkg, s.name, s.live, s.fromIno, s.toIno)) {
+                            return false
+                        }
+                        if (fs.lstat(s.live).exists) return false
+                    }
+                    val mvRc = moveNoReplace(s.parkedTo, s.live)
+                    if (mvRc != FileSystem.ERR_OK) return false
+                    fsyncParentOf(s.live)
+                    fsyncParentOf(s.parkedTo)
+                } else if (s.fromIno == null && s.toIno == null) {
+                    if (uid > 10000 && s.name != "ext") {
+                        ensureEmptyDirIfMissing(s.live, uid, s.ctx)
+                    }
+                } else {
+                    return false
+                }
+            }
+            ScopeState.UNKNOWN -> return false
+        }
+
+        if (!isVerifiedNew(s)) return false
+        relabelLiveIfNeeded(s, uid)
+        return true
+    }
+
+    private fun relabelLiveIfNeeded(s: ScopeSpec, uid: Int) {
+        if (uid <= 10000 || s.name == "ext") return
+        val st = fs.lstat(s.live)
+        if (!st.isDir) return
+        val needsRelabel = st.uid != uid || (s.ctx.isNotBlank() && fs.getSelinuxContext(s.live) != s.ctx)
+        if (needsRelabel) {
+            TreeOps.relabelRecursive(fs, s.live, uid, uid, s.ctx)
+        }
     }
 
     private fun recoverReset(entry: JournalEntry): RecoveryReport {
@@ -251,90 +605,49 @@ class RecoveryEngine(
         pkg: String,
         scope: String,
         livePath: String,
-        expectedInode: FileInode?
-    ) {
+        fromInode: FileInode?,
+        toInode: FileInode?
+    ): Boolean {
         val st = fs.lstat(livePath)
-        if (!st.exists || !st.isDir) return
+        if (!st.exists) return true
+        if (!st.isDir) return false
         val actualInode = st.toInode()
-        val isDifferentInode = expectedInode != null && actualInode != expectedInode
-        if (isDifferentInode && TreeOps.isDirectoryEffectivelyEmpty(fs, livePath)) {
-            val trashId = trashManager.newTrashId()
-            trashManager.moveDirToTrash(livePath, scope, trashId, "quarantine")
-            val now = System.currentTimeMillis()
-            trashManager.writeTrashManifest(
-                TrashItem(
-                    trashId = trashId,
-                    origin = TrashOrigin.QUARANTINED_EMPTY,
-                    packageName = pkg,
-                    slotId = "",
-                    displayName = "Empty $scope folder",
-                    hasCe = scope == "ce",
-                    hasDe = scope == "de",
-                    hasExt = scope == "ext",
-                    sizeBytes = 0L,
-                    createdAtMs = now,
-                    expiresAtMs = now + TrashManager.RETENTION_MS
-                )
+        // Never quarantine either the source or the target account directory.
+        if (actualInode == fromInode || actualInode == toInode) return false
+        if (!TreeOps.isDirectoryEffectivelyEmpty(fs, livePath)) return false
+
+        val trashId = trashManager.newTrashId()
+        val mvRc = trashManager.moveDirToTrash(livePath, scope, trashId, "quarantine")
+        if (mvRc != FileSystem.ERR_OK) return false
+        val now = System.currentTimeMillis()
+        trashManager.writeTrashManifest(
+            TrashItem(
+                trashId = trashId,
+                origin = TrashOrigin.QUARANTINED_EMPTY,
+                packageName = pkg,
+                slotId = "",
+                displayName = "Empty $scope folder",
+                hasCe = scope == "ce",
+                hasDe = scope == "de",
+                hasExt = scope == "ext",
+                sizeBytes = 0L,
+                createdAtMs = now,
+                expiresAtMs = now + TrashManager.RETENTION_MS
             )
-        }
+        )
+        return true
     }
 
-    private fun finalizeTmpRename(tmpPath: String, finalPath: String, parentDir: String) {
-        if (!fs.lstat(tmpPath).exists) return
+    private fun finalizeTmpRename(tmpPath: String, finalPath: String, parentDir: String): Boolean {
+        if (!fs.lstat(tmpPath).exists) return true
         if (fs.lstat(finalPath).exists) {
-            // Never overwrite! Quarantine tmp instead.
-            val trashId = trashManager.newTrashId()
-            val scope = when {
-                parentDir.startsWith(paths.ceVault) -> "ce"
-                parentDir.startsWith(paths.deVault) -> "de"
-                else -> "ext"
-            }
-            trashManager.moveDirToTrash(tmpPath, scope, trashId, "conflict")
-            return
+            // Never overwrite conflicting directories.
+            return false
         }
-        moveNoReplace(tmpPath, finalPath)
+        val rc = moveNoReplace(tmpPath, finalPath)
+        if (rc != FileSystem.ERR_OK) return false
         fs.fsyncDir(parentDir)
-    }
-
-    private fun undoMidExchangeIfNeeded(
-        live: String,
-        parkedTo: String,
-        parkedFrom: String,
-        liveInodeBefore: FileInode?,
-        targetInodeBefore: FileInode?
-    ) {
-        if (liveInodeBefore == null || targetInodeBefore == null) return
-        if (fs.lstat(parkedFrom).exists) return
-        val liveSt = fs.lstat(live)
-        val toSt = fs.lstat(parkedTo)
-        if (liveSt.exists && toSt.exists &&
-            liveSt.toInode() == targetInodeBefore &&
-            toSt.toInode() == liveInodeBefore
-        ) {
-            val rc = fs.renameAt2(live, parkedTo, FileSystem.RENAME_EXCHANGE)
-            if (rc == FileSystem.ERR_OK) {
-                fs.fsyncDir(live.substringBeforeLast('/'))
-                fs.fsyncDir(parkedTo.substringBeforeLast('/'))
-            }
-        }
-    }
-
-    private fun rollbackActivatedScopeIfNeeded(
-        live: String,
-        parkedTo: String,
-        parkedFromTmp: String,
-        parkedFrom: String,
-        wasActivated: Boolean,
-        targetInodeBefore: FileInode?
-    ) {
-        if (wasActivated && fs.lstat(live).exists && !fs.lstat(parkedTo).exists) {
-            val liveIno = fs.lstat(live).toInode()
-            if (targetInodeBefore != null && liveIno == targetInodeBefore) {
-                moveNoReplace(live, parkedTo)
-                if (fs.lstat(parkedFromTmp).exists) moveNoReplace(parkedFromTmp, live)
-                else if (fs.lstat(parkedFrom).exists) moveNoReplace(parkedFrom, live)
-            }
-        }
+        return true
     }
 
     private fun moveNoReplace(src: String, dst: String): Int {
@@ -344,6 +657,11 @@ class RecoveryEngine(
             return fs.renamePlain(src, dst)
         }
         return rc
+    }
+
+    private fun fsyncParentOf(path: String) {
+        val parent = path.substringBeforeLast('/')
+        if (parent.isNotEmpty()) fs.fsyncDir(parent)
     }
 
     private fun ensureEmptyDirIfMissing(path: String, uid: Int, ctx: String) {

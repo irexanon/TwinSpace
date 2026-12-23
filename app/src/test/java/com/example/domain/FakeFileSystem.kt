@@ -38,6 +38,28 @@ class FakeFileSystem : FileSystem {
     var forceExdevOnce: Boolean = false
     var forceProcessStuckRunning: Boolean = false
     var failMetaRenameCount: Int = 0
+    var failJournalWriteAfterCount: Int? = null
+    var journalWriteCount: Int = 0
+
+    var mutationCount: Int = 0
+    var crashAfterMutation: Int? = null
+    var lastMutationOp: String = ""
+
+    fun resetMutationCounter() {
+        mutationCount = 0
+        crashAfterMutation = null
+        lastMutationOp = ""
+    }
+
+    private fun recordMutation(op: String) {
+        mutationCount++
+        lastMutationOp = op
+        val target = crashAfterMutation
+        if (target != null && mutationCount == target) {
+            crashAfterMutation = null
+            throw SimulatedCrashException("mutation#$target:$op")
+        }
+    }
 
     val uids = mutableMapOf<String, Int>()
     val enabled = mutableMapOf<String, Boolean>()
@@ -186,6 +208,7 @@ class FakeFileSystem : FileSystem {
         val (parent, name) = resolveParentDir(path) ?: return FileSystem.ERR_ENOENT
         if (name in parent.children) return FileSystem.ERR_EEXIST
         parent.children[name] = Node.Dir(dev = devForPath(path), ino = nextIno.getAndIncrement(), mode = mode)
+        recordMutation("mkdirSingle($path)")
         return FileSystem.ERR_OK
     }
 
@@ -194,6 +217,7 @@ class FakeFileSystem : FileSystem {
         val node = parent.children[name] as? Node.Dir ?: return FileSystem.ERR_ENOENT
         if (node.children.isNotEmpty()) return FileSystem.ERR_EINVAL
         parent.children.remove(name)
+        recordMutation("rmdirEmpty($path)")
         return FileSystem.ERR_OK
     }
 
@@ -202,6 +226,7 @@ class FakeFileSystem : FileSystem {
         val node = parent.children[name] ?: return FileSystem.ERR_ENOENT
         if (node is Node.Dir) return FileSystem.ERR_EINVAL
         parent.children.remove(name)
+        recordMutation("unlinkFile($path)")
         return FileSystem.ERR_OK
     }
 
@@ -221,6 +246,7 @@ class FakeFileSystem : FileSystem {
         }
         srcP.children.remove(srcN)
         dstP.children[dstN] = srcNode
+        recordMutation("renamePlain($src->$dst)")
         return FileSystem.ERR_OK
     }
 
@@ -242,6 +268,7 @@ class FakeFileSystem : FileSystem {
                 else {
                     srcP.children.remove(srcN)
                     dstP.children[dstN] = srcNode
+                    recordMutation("renameNoReplace($src->$dst)")
                     FileSystem.ERR_OK
                 }
             }
@@ -249,6 +276,7 @@ class FakeFileSystem : FileSystem {
                 val dstNode = dstP.children[dstN] ?: return FileSystem.ERR_ENOENT
                 srcP.children[srcN] = dstNode
                 dstP.children[dstN] = srcNode
+                recordMutation("renameExchange($src<->$dst)")
                 FileSystem.ERR_OK
             }
             else -> FileSystem.ERR_EINVAL
@@ -266,9 +294,17 @@ class FakeFileSystem : FileSystem {
             failMetaRenameCount--
             return 5 // EIO
         }
+        if (name == "journal.json") {
+            journalWriteCount++
+            val failAfter = failJournalWriteAfterCount
+            if (failAfter != null && journalWriteCount >= failAfter) {
+                return 5 // EIO
+            }
+        }
         val existing = parent.children[name]
         if (existing is Node.Dir) return FileSystem.ERR_EINVAL
         parent.children[name] = Node.RegFile(dev = devForPath(path), ino = nextIno.getAndIncrement(), content = data.copyOf(), mode = mode)
+        recordMutation("writeFileAtomic($path)")
         return FileSystem.ERR_OK
     }
 
@@ -288,6 +324,7 @@ class FakeFileSystem : FileSystem {
         } else {
             parent.children[name] = Node.RegFile(dev = devForPath(path), ino = nextIno.getAndIncrement(), content = data.copyOf(), mode = mode)
         }
+        recordMutation("writeFileChunkNoFollow($path)")
         return FileSystem.ERR_OK
     }
 
@@ -303,6 +340,7 @@ class FakeFileSystem : FileSystem {
         val n = resolveNoFollow(path) ?: return FileSystem.ERR_ENOENT
         if (n is Node.SymLink) return FileSystem.ERR_EINVAL
         n.mode = mode
+        recordMutation("chmodNoFollow($path)")
         return FileSystem.ERR_OK
     }
 
@@ -311,6 +349,7 @@ class FakeFileSystem : FileSystem {
         n.uid = uid
         n.gid = gid
         lchownCalls.incrementAndGet()
+        recordMutation("lchownNoFollow($path)")
         return FileSystem.ERR_OK
     }
 
@@ -321,6 +360,7 @@ class FakeFileSystem : FileSystem {
         val n = resolveNoFollow(path) ?: return FileSystem.ERR_ENOENT
         n.ctx = ctx
         setCtxCalls.incrementAndGet()
+        recordMutation("lsetSelinuxContext($path)")
         return FileSystem.ERR_OK
     }
 
@@ -331,6 +371,7 @@ class FakeFileSystem : FileSystem {
         val (parent, name) = resolveParentDir(linkPath) ?: return FileSystem.ERR_ENOENT
         if (name in parent.children) return FileSystem.ERR_EEXIST
         parent.children[name] = Node.SymLink(dev = devForPath(linkPath), ino = nextIno.getAndIncrement(), target = target)
+        recordMutation("createSymlink($linkPath)")
         return FileSystem.ERR_OK
     }
 
