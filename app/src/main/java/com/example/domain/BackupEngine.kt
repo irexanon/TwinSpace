@@ -85,7 +85,11 @@ class BackupEngine(
         val safeSlot = runCatching { Validators.validateSlotId(slotId) }
             .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
 
-        recoveryEngine.recoverIfNeeded()
+        val guard = recoveryEngine.ensureSafeToProceed()
+        if (guard is EngineResult.Err) {
+            password.fill('\u0000')
+            return@withLock guard
+        }
 
         val meta = metadataStore.readOrRebuild(safePkg)
             ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
@@ -268,18 +272,30 @@ class BackupEngine(
             return@withLock EngineResult.Err("Restore blocked", reason, "Run the compatibility check first.")
         }
 
-        recoveryEngine.recoverIfNeeded()
+        val guard = recoveryEngine.ensureSafeToProceed()
+        if (guard is EngineResult.Err) {
+            password.fill('\u0000')
+            return@withLock guard
+        }
 
         var targetPkg = ""
+        var journalWritten = false
         val newSlotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
 
-        fun cleanupParts(pkg: String) {
-            if (pkg.isBlank() || !Validators.isValidPackageName(pkg)) return
-            listOf(
+        fun cleanupPartsAndCheckAllClean(pkg: String): Boolean {
+            if (pkg.isBlank() || !Validators.isValidPackageName(pkg)) return true
+            val parts = listOf(
                 paths.slotCePart(pkg, newSlotId),
                 paths.slotDePart(pkg, newSlotId),
                 paths.slotExtPart(pkg, newSlotId)
-            ).forEach { p -> if (fs.lstat(p).exists) TreeOps.purgeTrashOrPart(fs, p, paths) }
+            )
+            parts.forEach { p -> if (fs.lstat(p).exists) TreeOps.purgeTrashOrPart(fs, p, paths) }
+            val finals = listOf(
+                paths.slotCe(pkg, newSlotId),
+                paths.slotDe(pkg, newSlotId),
+                paths.slotExt(pkg, newSlotId)
+            )
+            return parts.none { fs.lstat(it).exists } && finals.none { fs.lstat(it).exists }
         }
 
         try {
@@ -316,7 +332,16 @@ class BackupEngine(
                 swapExt = manifest.includeExt && gate.canIsolateExternal,
                 startedAtMs = clockMs()
             )
-            journalStore.write(journal)
+            val jRc = journalStore.write(journal)
+            if (jRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not save recovery record",
+                    fs.errnoName(jRc),
+                    "Restore stopped safely. No data was modified.",
+                    jRc
+                )
+            }
+            journalWritten = true
             crashHook("RESTORE_JOURNALED")
 
             val cePart = paths.slotCePart(targetPkg, newSlotId)
@@ -518,8 +543,24 @@ class BackupEngine(
                     slots = listOf(mainSlot, newSlot)
                 )
             }
-            metadataStore.write(updatedMeta)
-            journalStore.clear()
+            val metaRc = metadataStore.write(updatedMeta)
+            if (metaRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not save account state",
+                    fs.errnoName(metaRc),
+                    "Run Recovery in Settings → Diagnostics.",
+                    metaRc
+                )
+            }
+            val clearRc = journalStore.clear()
+            if (clearRc != FileSystem.ERR_OK) {
+                return@withLock EngineResult.Err(
+                    "Could not clear recovery record",
+                    fs.errnoName(clearRc),
+                    "Restore finished; run Recovery in Diagnostics to finish cleanup.",
+                    clearRc
+                )
+            }
 
             val warning = if (manifest.includeExt && !gate.canIsolateExternal) {
                 "External files in the backup were skipped because external isolation is disabled on this device."
@@ -528,8 +569,11 @@ class BackupEngine(
         } catch (sc: SimulatedCrashException) {
             throw sc
         } catch (t: Throwable) {
-            cleanupParts(targetPkg)
-            journalStore.clear()
+            if (journalWritten && cleanupPartsAndCheckAllClean(targetPkg)) {
+                journalStore.clear()
+            } else if (!journalWritten) {
+                cleanupPartsAndCheckAllClean(targetPkg)
+            }
             val detail = when {
                 t is javax.crypto.AEADBadTagException -> "Wrong password or damaged backup file."
                 else -> t.message ?: "Backup could not be restored."

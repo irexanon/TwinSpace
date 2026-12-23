@@ -30,16 +30,20 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -202,7 +206,9 @@ private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
                     .padding(Spacing.lg)
             ) {
                 Column(
-                    modifier = Modifier.padding(Spacing.xl),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(Spacing.xl),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -224,7 +230,7 @@ private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
                         color = c.labelSecondary
                     )
                     Spacer(Modifier.height(Spacing.lg))
-                    PrimaryButton(text = "Unlock", onClick = onUnlockClick)
+                    PrimaryButton(text = "Unlock", onClick = onUnlockClick, testTag = "biometric_unlock_button")
                 }
             }
         }
@@ -300,8 +306,13 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     }
 
     if (!state.preferencesLoaded) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedBackdrop(style = visuals.backdropStyle)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.background),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = c.accent)
         }
         return
     }
@@ -366,17 +377,14 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                 if (subRoute == SubRoute.None) {
                     val fabInteraction = remember { MutableInteractionSource() }
                     FloatingActionButton(
-                        onClick = {
-                            TwinHaptics.light(view)
-                            subRoute = SubRoute.AddApp
-                        },
+                        onClick = { subRoute = SubRoute.AddApp },
                         interactionSource = fabInteraction,
                         shape = RoundedCornerShape(20.dp),
                         containerColor = c.accent,
-                        contentColor = Color.White,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                         elevation = FloatingActionButtonDefaults.elevation(
-                            defaultElevation = 8.dp,
-                            pressedElevation = 3.dp
+                            defaultElevation = 6.dp,
+                            pressedElevation = 2.dp
                         ),
                         modifier = Modifier
                             .navigationBarsPadding()
@@ -432,6 +440,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         probeGate = state.probeGate,
                                         migrationState = state.migrationState,
                                         recoveryBanner = state.recoveryBanner,
+                                        recoveryNeeded = state.recoveryNeeded,
                                         managedApps = state.managedApps,
                                         appIcons = state.appIcons,
                                         switchProgress = state.switchProgress,
@@ -449,6 +458,11 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         },
                                         onOpenMigration = { showMigrationSheet = true },
                                         onDismissRecovery = viewModel::dismissRecoveryBanner,
+                                        onCopyDiagnosticReport = { reportText ->
+                                            val cm = view.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("TwinSpace Recovery Report", reportText))
+                                            uiScope.launch { snackbarHostState.showSnackbar("Diagnostic report copied") }
+                                        },
                                         onOpenSettings = { subRoute = SubRoute.Settings },
                                         onAddApp = { subRoute = SubRoute.AddApp },
                                         onOpenAppDetail = { app -> subRoute = SubRoute.AppDetail(app.packageName) },
@@ -474,7 +488,8 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                     subRoute = SubRoute.AppDetail(app.packageName)
                                                 }
                                             }
-                                        }
+                                        },
+                                        isLoading = state.isLoadingInstalledApps
                                     )
                                     SubRoute.Settings -> SettingsScreen(
                                         preferences = state.preferences,
@@ -533,7 +548,12 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                     viewModel.loadPrivacyForApp(app)
                                                     privacyTarget = app
                                                 },
-                                                onRemoveApp = { removeAppTarget = app }
+                                                onRemoveApp = { removeAppTarget = app },
+                                                probeBlockReason = state.probeGate.blockReason(),
+                                                onOpenProbe = {
+                                                    probeReturnRoute = target
+                                                    subRoute = SubRoute.Probe
+                                                }
                                             )
                                         }
                                     }
@@ -543,7 +563,13 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         onBack = { subRoute = SubRoute.Settings },
                                         onRestore = viewModel::restoreTrashItem,
                                         onDeleteForever = viewModel::deleteTrashForever,
-                                        onEmptyTrash = viewModel::emptyTrash
+                                        onEmptyTrash = viewModel::emptyTrash,
+                                        canMutate = state.probeGate.canMutateAccounts,
+                                        probeBlockReason = state.probeGate.blockReason(),
+                                        onOpenProbe = {
+                                            probeReturnRoute = SubRoute.Trash
+                                            subRoute = SubRoute.Probe
+                                        }
                                     )
                                     SubRoute.Backups -> BackupsScreen(
                                         canMutate = state.probeGate.canMutateAccounts,
@@ -561,13 +587,20 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         probeGate = state.probeGate,
                                         lastSwitchDurationMs = state.preferences.lastSwitchDurationMs,
                                         logs = state.diagnosticLogs,
+                                        recoveryNeeded = state.recoveryNeeded,
                                         onBack = { subRoute = SubRoute.Settings },
                                         onOpenProbe = {
                                             probeReturnRoute = SubRoute.Diagnostics
                                             subRoute = SubRoute.Probe
                                         },
                                         onRunRecovery = viewModel::runManualRecovery,
-                                        onClearLogs = viewModel::clearLogs
+                                        onClearLogs = viewModel::clearLogs,
+                                        onCopiedReport = {
+                                            uiScope.launch { snackbarHostState.showSnackbar("Diagnostic report copied") }
+                                        },
+                                        onCopiedLogs = {
+                                            uiScope.launch { snackbarHostState.showSnackbar("Redacted log copied") }
+                                        }
                                     )
                                     SubRoute.Probe -> ProbeScreen(
                                         isProbing = state.isProbing,
@@ -645,9 +678,13 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
 
     duplicateTarget?.let { (app, slot) ->
         CreateAccountSheet(
-            appLabel = "Copy of ${slot.name}",
+            appLabel = app.label,
             externalIsolationAvailable = state.probeGate.canIsolateExternal,
             defaultIncludeExternal = slot.includeExternal,
+            title = "Duplicate account",
+            subtitle = "Copies ${slot.name}'s data into a new account slot for ${app.label}.",
+            submitLabel = "Duplicate account",
+            initialName = "${slot.name} copy".take(28),
             onDismiss = { duplicateTarget = null },
             onCreate = { name, color, ext ->
                 duplicateTarget = null
@@ -768,7 +805,10 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                     }
                     if (state.isTaskCancellable) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = viewModel::cancelActiveTask) {
+                            TextButton(
+                                onClick = viewModel::cancelActiveTask,
+                                modifier = Modifier.heightIn(min = Spacing.touchMin)
+                            ) {
                                 Text("Cancel", color = c.danger)
                             }
                         }
@@ -779,13 +819,72 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     }
 
     errorDialog?.let { err ->
-        ConfirmSheet(
-            title = err.title,
-            body = "${err.detail}\n\n${err.nextStep}",
-            confirmLabel = "Got it",
-            destructive = false,
-            onDismiss = { errorDialog = null },
-            onConfirm = { errorDialog = null }
-        )
+        val diag = err.diagnosticReport
+        if (!diag.isNullOrBlank()) {
+            Dialog(onDismissRequest = { errorDialog = null }) {
+                Surface(
+                    shape = RoundedCornerShape(Radii.xl),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.danger.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(Spacing.lg)
+                    ) {
+                        Text(err.title, style = MaterialTheme.typography.titleLarge, color = c.danger)
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text("${err.detail}\n\n${err.nextStep}", style = MaterialTheme.typography.bodyMedium, color = c.labelSecondary)
+                        Spacer(Modifier.height(Spacing.sm))
+                        Surface(
+                            shape = RoundedCornerShape(Radii.md),
+                            color = c.surfaceSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                        ) {
+                            androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.padding(Spacing.sm)) {
+                                item {
+                                    Text(
+                                        text = diag,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = com.example.ui.theme.TwinMonoFamily),
+                                        color = c.labelPrimary,
+                                        modifier = Modifier.testTag("recovery_diagnostic_report_dialog")
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(Spacing.md))
+                        PrimaryButton(
+                            text = "Copy diagnostic report",
+                            onClick = {
+                                val cm = view.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("TwinSpace Recovery Report", diag))
+                                uiScope.launch { snackbarHostState.showSnackbar("Diagnostic report copied") }
+                            },
+                            testTag = "copy_recovery_report_button"
+                        )
+                        Spacer(Modifier.height(Spacing.xs))
+                        TextButton(
+                            onClick = { errorDialog = null },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = Spacing.touchMin)
+                        ) {
+                            Text("Got it", color = c.labelSecondary)
+                        }
+                    }
+                }
+            }
+        } else {
+            ConfirmSheet(
+                title = err.title,
+                body = "${err.detail}\n\n${err.nextStep}",
+                confirmLabel = "Got it",
+                destructive = false,
+                onDismiss = { errorDialog = null },
+                onConfirm = { errorDialog = null }
+            )
+        }
     }
 }

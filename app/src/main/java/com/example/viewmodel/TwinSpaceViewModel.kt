@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,7 +57,14 @@ data class SwitchProgressUi(
 data class AppErrorUi(
     val title: String,
     val detail: String,
-    val nextStep: String
+    val nextStep: String,
+    val diagnosticReport: String? = null
+)
+
+data class RecoveryNeededUi(
+    val title: String,
+    val summary: String,
+    val diagnosticReport: String
 )
 
 sealed class UiEvent {
@@ -88,8 +96,10 @@ data class TwinSpaceUiState(
     val rebootVerifyReport: RebootVerifyReport? = null,
     val isProbing: Boolean = false,
     val recoveryBanner: String? = null,
+    val recoveryNeeded: RecoveryNeededUi? = null,
     val managedApps: List<ManagedAppRecord> = emptyList(),
     val installedApps: List<InstalledAppSummary> = emptyList(),
+    val isLoadingInstalledApps: Boolean = true,
     val appIcons: Map<String, Bitmap> = emptyMap(),
     val sizeCache: Map<String, Long> = emptyMap(),
     val trashItems: List<TrashItem> = emptyList(),
@@ -173,9 +183,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
                     if (bundle != null) {
                         val rec = bundle.switchMachine.recover()
-                        if (rec is EngineResult.Ok && rec.value.didRecover) {
-                            _uiState.update { it.copy(recoveryBanner = rec.value.summary) }
-                            AdvancedAppTools.record("Recovery", true, rec.value.summary)
+                        if (rec is EngineResult.Ok) {
+                            updateRecoveryState(rec.value)
                         }
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     }
@@ -205,7 +214,10 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 try {
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
                     if (bundle != null) {
-                        bundle.switchMachine.recover()
+                        val rec = bundle.switchMachine.recover()
+                        if (rec is EngineResult.Ok) {
+                            updateRecoveryState(rec.value)
+                        }
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     }
                 } catch (ce: CancellationException) {
@@ -292,8 +304,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }.sortedBy { it.label.lowercase() }
 
-        // Purge expired 7-day Trash items quietly inside the safe Trash validator.
-        bundle.trashManager.purgeExpired()
+        // Purge expired 7-day Trash items ONLY when probe gate passes and no recovery is needed.
+        bundle.switchMachine.purgeExpiredTrashIfSafe()
         val trashItems = bundle.trashManager.listItems()
         val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val migState = bundle.migrationEngine.readState()
@@ -373,7 +385,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             .sortedBy { it.label.lowercase() }
 
-        _uiState.update { it.copy(installedApps = list) }
+        _uiState.update { it.copy(installedApps = list, isLoadingInstalledApps = false) }
     }
 
     fun requestIcon(packageName: String) {
@@ -571,15 +583,23 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 is EngineResult.Ok -> {
                     prefsRepo.setLastSwitchDurationMs(res.durationMs)
                     AdvancedAppTools.record("Switch account", true, "duration=${res.durationMs}ms")
-                    _uiState.update { it.copy(verifiedPulseKey = "$packageName::$targetSlotId") }
+                    val pulseKey = "$packageName::$targetSlotId"
+                    _uiState.update { it.copy(verifiedPulseKey = pulseKey) }
                     _events.emit(UiEvent.ConfirmHaptic)
                     res.warning?.let { _events.emit(UiEvent.Message(it)) }
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(450L)
+                        _uiState.update { state ->
+                            if (state.verifiedPulseKey == pulseKey) state.copy(verifiedPulseKey = null) else state
+                        }
+                    }
                     refreshAllInternal(bundle, refreshSizesInBackground = false)
                 }
                 is EngineResult.Err -> {
                     AdvancedAppTools.record("Switch account", false, "errno=${res.errno}")
+                    recordRecoveryErrorIfNeeded(res)
                     _events.emit(UiEvent.RejectHaptic)
-                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep, res.diagnosticReport)))
                 }
             }
         }
@@ -648,8 +668,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     refreshAllInternal(bundle, refreshSizesInBackground = false)
                 }
                 is EngineResult.Err -> {
+                    recordRecoveryErrorIfNeeded(res)
                     _events.emit(UiEvent.RejectHaptic)
-                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep, res.diagnosticReport)))
                 }
             }
         }
@@ -667,8 +688,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     refreshAllInternal(bundle, refreshSizesInBackground = false)
                 }
                 is EngineResult.Err -> {
+                    recordRecoveryErrorIfNeeded(res)
                     _events.emit(UiEvent.RejectHaptic)
-                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep, res.diagnosticReport)))
                 }
             }
         }
@@ -692,7 +714,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
             val res = withContext(Dispatchers.IO) {
-                bundle.trashManager.restoreDeletedSlot(item, bundle.metadataStore)
+                bundle.switchMachine.restoreTrashItem(item)
             }
             handleEngineResult(res, successMsg = "Restored ${item.displayName}") {
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
@@ -703,19 +725,23 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteTrashForever(trashId: String) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            withContext(Dispatchers.IO) { bundle.trashManager.deleteForever(trashId) }
-            AdvancedAppTools.record("Delete trash item", true)
-            refreshAllInternal(bundle, refreshSizesInBackground = false)
+            val res = withContext(Dispatchers.IO) { bundle.switchMachine.deleteTrashForever(trashId) }
+            handleEngineResult(res, successMsg = "Deleted permanently") {
+                AdvancedAppTools.record("Delete trash item", true)
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
         }
     }
 
     fun emptyTrash() {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val count = withContext(Dispatchers.IO) { bundle.trashManager.emptyAll() }
-            AdvancedAppTools.record("Empty trash", true, "removed=$count")
-            _events.emit(UiEvent.Message("Trash emptied ($count items)"))
-            refreshAllInternal(bundle, refreshSizesInBackground = false)
+            val res = withContext(Dispatchers.IO) { bundle.switchMachine.emptyTrash() }
+            handleEngineResult(res, successMsg = "Trash emptied") {
+                val count = (res as? EngineResult.Ok)?.value ?: 0
+                AdvancedAppTools.record("Empty trash", true, "removed=$count")
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
         }
     }
 
@@ -823,34 +849,70 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleFreeze(app: ManagedAppRecord) {
         viewModelScope.launch {
-            val res = AdvancedAppTools.setPackageFrozen(app.packageName, !app.isFrozen)
-            if (res.isSuccess) {
-                _events.emit(UiEvent.Message(if (app.isFrozen) "App unfrozen" else "App frozen"))
-                refreshAll()
+            val bundle = TwinSpaceEngineProvider.acquire(appContext)
+            if (bundle != null) {
+                val guard = bundle.globalLock.withLock { bundle.recoveryEngine.ensureSafeToProceed() }
+                if (guard is EngineResult.Err) {
+                    recordRecoveryErrorIfNeeded(guard)
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Error(AppErrorUi(guard.title, guard.detail, guard.nextStep, guard.diagnosticReport)))
+                    return@launch
+                }
+                val res = bundle.globalLock.withLock {
+                    AdvancedAppTools.setPackageFrozen(app.packageName, !app.isFrozen)
+                }
+                if (res.isSuccess) {
+                    _events.emit(UiEvent.Message(if (app.isFrozen) "App unfrozen" else "App frozen"))
+                    refreshAll()
+                } else {
+                    _events.emit(UiEvent.Error(AppErrorUi("Action failed", res.exceptionOrNull()?.message.orEmpty(), "Try again.")))
+                }
             } else {
-                _events.emit(UiEvent.Error(AppErrorUi("Action failed", res.exceptionOrNull()?.message.orEmpty(), "Try again.")))
+                _events.emit(UiEvent.Error(AppErrorUi("Root helper unavailable", "Could not connect to root service.", "Check root access.")))
             }
         }
     }
 
     fun forceStopApp(packageName: String) {
         viewModelScope.launch {
-            val res = AdvancedAppTools.forceStop(packageName)
+            val bundle = TwinSpaceEngineProvider.acquire(appContext)
+            val res = if (bundle != null) {
+                bundle.globalLock.withLock { AdvancedAppTools.forceStop(packageName) }
+            } else {
+                AdvancedAppTools.forceStop(packageName)
+            }
             _events.emit(UiEvent.Message(if (res.isSuccess) "App stopped" else "Could not stop app"))
         }
     }
 
     fun stopAllManagedApps() {
         viewModelScope.launch {
-            val count = AdvancedAppTools.forceStopMany(_uiState.value.managedApps.map { it.packageName })
+            val bundle = TwinSpaceEngineProvider.acquire(appContext)
+            val pkgs = _uiState.value.managedApps.map { it.packageName }
+            val count = if (bundle != null) {
+                bundle.globalLock.withLock { AdvancedAppTools.forceStopMany(pkgs) }
+            } else {
+                AdvancedAppTools.forceStopMany(pkgs)
+            }
             _events.emit(UiEvent.Message("Stopped $count managed apps"))
         }
     }
 
     fun clearAppCache(packageName: String) {
         viewModelScope.launch {
-            val res = AdvancedAppTools.clearCacheOnly(packageName)
-            _events.emit(UiEvent.Message(if (res.isSuccess) "Cache cleared" else "Could not clear cache"))
+            val bundle = TwinSpaceEngineProvider.acquire(appContext)
+            if (bundle == null) {
+                _events.emit(UiEvent.Error(AppErrorUi("Root helper unavailable", "Could not connect to root service.", "Check root access.")))
+                return@launch
+            }
+            val res = bundle.globalLock.withLock {
+                val guard = bundle.recoveryEngine.ensureSafeToProceed()
+                if (guard is EngineResult.Err) return@withLock guard
+                val r = AdvancedAppTools.clearCacheOnly(packageName)
+                if (r.isSuccess) EngineResult.Ok(Unit)
+                else EngineResult.Err("Could not clear cache", r.exceptionOrNull()?.message.orEmpty(), "Try again.")
+            }
+            handleEngineResult(res, successMsg = "Cache cleared") {}
         }
     }
 
@@ -894,7 +956,22 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
             val res = bundle.switchMachine.recover()
             if (res is EngineResult.Ok) {
-                _events.emit(UiEvent.Message(res.value.summary))
+                updateRecoveryState(res.value)
+                if (res.value.recoveryNeeded) {
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(
+                        UiEvent.Error(
+                            AppErrorUi(
+                                title = "Recovery needed",
+                                detail = res.value.warning ?: res.value.summary,
+                                nextStep = "Operations remain paused to protect data. Copy the diagnostic report below.",
+                                diagnosticReport = res.value.diagnosticReport
+                            )
+                        )
+                    )
+                } else {
+                    _events.emit(UiEvent.Message(res.value.summary))
+                }
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
             }
         }
@@ -924,6 +1001,41 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun dismissError() { _uiState.update { it.copy(pendingError = null) } }
     fun clearLogs() { AdvancedAppTools.clearLogs() }
 
+    private fun updateRecoveryState(report: com.example.domain.RecoveryEngine.RecoveryReport) {
+        if (report.recoveryNeeded) {
+            val detail = report.warning ?: report.summary
+            _uiState.update {
+                it.copy(
+                    recoveryNeeded = RecoveryNeededUi(
+                        title = "Recovery needed",
+                        summary = detail,
+                        diagnosticReport = report.diagnosticReport.orEmpty()
+                    )
+                )
+            }
+            AdvancedAppTools.record("Recovery", false, report.summary)
+        } else if (report.didRecover) {
+            _uiState.update { it.copy(recoveryBanner = report.summary, recoveryNeeded = null) }
+            AdvancedAppTools.record("Recovery", true, report.summary)
+        } else {
+            _uiState.update { it.copy(recoveryNeeded = null) }
+        }
+    }
+
+    private fun recordRecoveryErrorIfNeeded(err: EngineResult.Err) {
+        val diag = err.diagnosticReport ?: return
+        _uiState.update {
+            it.copy(
+                recoveryNeeded = RecoveryNeededUi(
+                    title = err.title,
+                    summary = "${err.detail}\n\n${err.nextStep}",
+                    diagnosticReport = diag
+                )
+            )
+        }
+        AdvancedAppTools.record("Recovery guard", false, err.detail)
+    }
+
     private suspend fun <T> handleEngineResult(
         res: EngineResult<T>,
         successMsg: String,
@@ -936,8 +1048,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 onSuccess()
             }
             is EngineResult.Err -> {
+                recordRecoveryErrorIfNeeded(res)
                 _events.emit(UiEvent.RejectHaptic)
-                _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep, res.diagnosticReport)))
             }
         }
     }

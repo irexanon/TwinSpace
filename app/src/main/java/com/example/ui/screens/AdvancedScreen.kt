@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -23,11 +24,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.ManagedAppRecord
 import com.example.ui.components.AppIconView
+import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
@@ -45,6 +48,7 @@ fun AdvancedScreen(
 ) {
     BackHandler(onBack = onBack)
     val c = TwinTheme.colors
+    val hasApps = managedApps.isNotEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -58,7 +62,7 @@ fun AdvancedScreen(
                     .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("advanced_back")) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
                 }
                 Spacer(Modifier.width(Spacing.xxs))
@@ -72,15 +76,28 @@ fun AdvancedScreen(
                 GroupedCard {
                     GroupedRow(
                         title = "Stop all managed apps",
-                        subtitle = "Force-stops active apps before rebooting or backing up",
-                        leading = { Icon(Icons.Rounded.StopCircle, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
-                        onClick = onStopAllManaged
+                        subtitle = if (hasApps) {
+                            "Force-stops active apps before rebooting or backing up"
+                        } else {
+                            "Add an app first to use maintenance controls"
+                        },
+                        titleColor = if (hasApps) c.labelPrimary else c.labelTertiary,
+                        leading = {
+                            Icon(
+                                Icons.Rounded.StopCircle,
+                                null,
+                                tint = if (hasApps) c.accent else c.labelTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        onClick = if (hasApps) onStopAllManaged else null,
+                        testTag = "advanced_stop_all"
                     )
                 }
             }
         }
 
-        if (managedApps.isNotEmpty()) {
+        if (hasApps) {
             item {
                 Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
                     SectionHeader("Per-app firewall, notifications & freeze")
@@ -96,11 +113,20 @@ fun AdvancedScreen(
                                 subtitle = tags.joinToString(" · ").ifBlank { "Standard access" },
                                 leading = { AppIconView(appIcons[app.packageName], app.label, 34.dp) },
                                 showChevron = true,
-                                onClick = { onOpenAppControls(app) }
+                                onClick = { onOpenAppControls(app) },
+                                testTag = "advanced_app_${app.packageName}"
                             )
                         }
                     }
                 }
+            }
+        } else {
+            item {
+                EmptyStateView(
+                    icon = Icons.Rounded.Tune,
+                    title = "No managed apps yet",
+                    body = "Once you add an app from Accounts, its firewall, notification, background, and freeze controls appear here."
+                )
             }
         }
     }

@@ -1,15 +1,9 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,11 +21,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,17 +55,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,18 +72,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.AccountColor
+import com.example.ui.theme.DarkSuccess
+import com.example.ui.theme.DarkWarning
+import com.example.ui.theme.LightDanger
 import com.example.ui.theme.Motion
 import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
-import com.example.ui.theme.TwinHaptics
 import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.pressScale
 import com.example.ui.theme.rememberReducedMotion
-import com.example.ui.theme.rememberTwinView
 
 /**
- * Iconic TwinnDroid-inspired expressive hero header with luminous gradient,
- * frosted quick-action pills, and live vault readiness pill.
+ * Clean header banner with account summary, device check status, and quick-action icons.
  */
 @Composable
 fun TwinHeroHeader(
@@ -98,7 +93,8 @@ fun TwinHeroHeader(
     onOpenAppearance: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    applyStatusBarPadding: Boolean = true
+    applyStatusBarPadding: Boolean = true,
+    showActions: Boolean = true
 ) {
     val visuals = TwinTheme.visuals
     val shape = if (visuals.floatingHeader) {
@@ -120,24 +116,11 @@ fun TwinHeroHeader(
             .fillMaxWidth()
             .clip(shape)
             .background(visuals.headerBrush)
-            .drawBehind {
-                if (size.width <= 1f || size.height <= 1f) return@drawBehind
-                // Soft ambient specular sheen in the upper-right for depth
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.12f),
-                        radius = size.width * 0.55f
-                    ),
-                    radius = size.width * 0.55f,
-                    center = Offset(size.width * 0.88f, size.height * 0.12f)
-                )
-            }
             .then(
                 if (visuals.cardOutlines) {
                     Modifier.border(
                         width = 1.dp,
-                        color = Color.White.copy(alpha = 0.18f),
+                        color = Color.White.copy(alpha = 0.16f),
                         shape = shape
                     )
                 } else Modifier
@@ -158,20 +141,19 @@ fun TwinHeroHeader(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Brand emblem pill
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.18f))
-                        .border(1.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(16.dp)),
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Layers,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -182,7 +164,7 @@ fun TwinHeroHeader(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineMedium,
                         color = Color.White,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     val summaryText = if (appCount == 0) {
@@ -193,210 +175,78 @@ fun TwinHeroHeader(
                     Text(
                         text = summaryText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.84f),
-                        maxLines = 1,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Frosted Appearance quick action (48dp touch target)
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                ) {
-                    IconButton(
-                        onClick = onOpenAppearance,
-                        modifier = Modifier.testTag("home_appearance_button")
+                if (showActions) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = "Appearance",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
+                        IconButton(
+                            onClick = onOpenAppearance,
+                            modifier = Modifier.testTag("home_appearance_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = stringResource(R.string.settings_appearance),
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
-                }
 
-                Spacer(Modifier.width(Spacing.xxs))
+                    Spacer(Modifier.width(Spacing.xxs))
 
-                // Frosted Settings quick action (48dp touch target)
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                ) {
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("home_settings_button")
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = stringResource(R.string.nav_settings),
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(R.string.nav_settings),
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(Spacing.sm))
 
-            // Compact expressive status pill inside hero header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(Radii.pill),
-                    color = Color.Black.copy(alpha = 0.22f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = if (isProtectedReady) Color(0xFF69F0AE) else Color(0xFFFFD54F),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (isProtectedReady) "Verified atomic vault" else "Device check required",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-data class ExpressiveNavTab(
-    val label: String,
-    val icon: ImageVector,
-    val testTag: String
-)
-
-/**
- * TwinnDroid × M3 Expressive expanding pill bottom navigation bar.
- * Selected pill smoothly widens with spring physics and reveals its label.
- * Always respects system navigation bar insets (`navigationBarsPadding`).
- */
-@Composable
-fun ExpressivePillNavBar(
-    tabs: List<ExpressiveNavTab>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val c = TwinTheme.colors
-    val visuals = TwinTheme.visuals
-    val reduced = rememberReducedMotion()
-    val view = rememberTwinView()
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        tabs.forEachIndexed { idx, tab ->
-            val selected = idx == selectedIndex
-            val weight by animateFloatAsState(
-                targetValue = if (selected) 2.15f else 1f,
-                animationSpec = if (reduced) tween(0) else Motion.expressiveSpatial,
-                label = "pill_tab_weight"
-            )
-            val bg by animateColorAsState(
-                targetValue = if (selected) {
-                    c.accentContainer
-                } else {
-                    c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 0.96f)
-                },
-                animationSpec = tween(Motion.FADE_MED_MS),
-                label = "pill_tab_bg"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (selected) c.onAccentContainer else c.labelSecondary,
-                animationSpec = tween(Motion.FADE_MED_MS),
-                label = "pill_tab_fg"
-            )
-            val borderColor by animateColorAsState(
-                targetValue = if (selected) {
-                    c.accent.copy(alpha = 0.65f)
-                } else {
-                    c.separator.copy(alpha = if (visuals.cardOutlines) 0.55f else 0.15f)
-                },
-                animationSpec = tween(Motion.FADE_MED_MS),
-                label = "pill_tab_border"
-            )
-            val iconScale by animateFloatAsState(
-                targetValue = if (selected && !reduced) 1.12f else 1f,
-                animationSpec = if (reduced) tween(0) else Motion.expressiveSpatial,
-                label = "pill_icon_scale"
-            )
-            val interaction = remember { MutableInteractionSource() }
-
-            Box(
-                modifier = Modifier
-                    .weight(weight)
-                    .height(56.dp)
-                    .testTag(tab.testTag)
-                    .pressScale(interaction, targetScale = 0.96f)
-                    .clip(RoundedCornerShape(Radii.pill))
-                    .background(bg)
-                    .border(1.dp, borderColor, RoundedCornerShape(Radii.pill))
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = androidx.compose.material3.ripple(),
-                        role = Role.Tab,
-                        onClick = {
-                            if (!selected) TwinHaptics.light(view)
-                            onSelect(idx)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
+            Surface(
+                shape = RoundedCornerShape(Radii.pill),
+                color = Color.Black.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
             ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = Spacing.sm)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = fg,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = if (isProtectedReady) DarkSuccess else DarkWarning,
+                        modifier = Modifier.size(14.dp)
                     )
-                    AnimatedVisibility(
-                        visible = selected,
-                        enter = fadeIn(tween(Motion.FADE_SHORT_MS)) + expandHorizontally(),
-                        exit = fadeOut(tween(Motion.FADE_SHORT_MS)) + shrinkHorizontally()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = fg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (isProtectedReady) "Device check passed" else "Device check required",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
+                    )
                 }
             }
         }
@@ -404,9 +254,7 @@ fun ExpressivePillNavBar(
 }
 
 /**
- * Material 3 Expressive (`m3e-canvas`) Connected Button Group:
- * Outer corners are full pills (`24.dp`), inner corners snap cleanly at `8.dp`,
- * and the selected item morphs smoothly into a full pill (`24.dp`) with spring physics.
+ * Connected segmented button group with 48dp minimum touch targets and TalkBack selection semantics.
  */
 @Composable
 fun <T> ConnectedButtonGroup(
@@ -419,7 +267,6 @@ fun <T> ConnectedButtonGroup(
 ) {
     val c = TwinTheme.colors
     val reduced = rememberReducedMotion()
-    val view = rememberTwinView()
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -445,12 +292,12 @@ fun <T> ConnectedButtonGroup(
             )
             val bg by animateColorAsState(
                 targetValue = if (isSelected) c.accentContainer else c.surfaceSecondary.copy(alpha = 0.72f),
-                animationSpec = tween(Motion.FADE_SHORT_MS),
+                animationSpec = if (reduced) tween(0) else tween(Motion.FADE_SHORT_MS),
                 label = "cbg_bg_$idx"
             )
             val fg by animateColorAsState(
                 targetValue = if (isSelected) c.onAccentContainer else c.labelSecondary,
-                animationSpec = tween(Motion.FADE_SHORT_MS),
+                animationSpec = if (reduced) tween(0) else tween(Motion.FADE_SHORT_MS),
                 label = "cbg_fg_$idx"
             )
 
@@ -477,16 +324,14 @@ fun <T> ConnectedButtonGroup(
                         if (isSelected) Modifier.border(1.dp, c.accent.copy(alpha = 0.55f), shape)
                         else Modifier
                     )
+                    .semantics { this.selected = isSelected }
                     .clickable(
                         interactionSource = interaction,
                         indication = androidx.compose.material3.ripple(),
                         role = Role.RadioButton,
-                        onClick = {
-                            if (!isSelected) TwinHaptics.light(view)
-                            onSelect(item)
-                        }
+                        onClick = { onSelect(item) }
                     )
-                    .padding(horizontal = Spacing.xs),
+                    .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -494,7 +339,8 @@ fun <T> ConnectedButtonGroup(
                     style = MaterialTheme.typography.labelLarge,
                     color = fg,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -519,7 +365,7 @@ fun SectionHeader(
             text = title.uppercase(),
             style = MaterialTheme.typography.labelSmall,
             color = TwinTheme.colors.accent,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -528,8 +374,7 @@ fun SectionHeader(
 }
 
 /**
- * Translucent glassmorphic M3 Expressive card with optional luminous outline
- * so the animated canvas softly breathes behind content.
+ * Grouped surface card. Opaque by default; translucent only when user enables Glass Cards.
  */
 @Composable
 fun GroupedCard(
@@ -541,11 +386,11 @@ fun GroupedCard(
     val visuals = TwinTheme.visuals
     val alpha = when {
         !visuals.glassCards -> 1f
-        c.isDark -> 0.78f
-        else -> 0.88f
+        c.isDark -> 0.80f
+        else -> 0.90f
     }
     val borderStroke = if (visuals.cardOutlines) {
-        BorderStroke(1.dp, c.separator.copy(alpha = if (c.isDark) 0.52f else 0.45f))
+        BorderStroke(1.dp, c.separator.copy(alpha = if (c.isDark) 0.52f else 0.55f))
     } else null
 
     Surface(
@@ -565,7 +410,7 @@ fun HairlineDivider(startIndent: Dp = Spacing.md) {
     HorizontalDivider(
         modifier = Modifier.padding(start = startIndent, end = Spacing.md),
         thickness = Spacing.hairline,
-        color = TwinTheme.colors.separator.copy(alpha = 0.42f)
+        color = TwinTheme.colors.separator.copy(alpha = 0.45f)
     )
 }
 
@@ -578,10 +423,10 @@ fun GroupedRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     showChevron: Boolean = false,
+    maxSubtitleLines: Int = 5,
     onClick: (() -> Unit)? = null,
     testTag: String? = null
 ) {
-    val view = rememberTwinView()
     val interaction = remember { MutableInteractionSource() }
     val clickMod = if (onClick != null) {
         Modifier
@@ -590,10 +435,7 @@ fun GroupedRow(
                 interactionSource = interaction,
                 indication = androidx.compose.material3.ripple(),
                 role = Role.Button,
-                onClick = {
-                    TwinHaptics.light(view)
-                    onClick()
-                }
+                onClick = onClick
             )
     } else Modifier
 
@@ -615,7 +457,7 @@ fun GroupedRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = titleColor,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -624,7 +466,7 @@ fun GroupedRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = TwinTheme.colors.labelSecondary,
-                    maxLines = 3,
+                    maxLines = maxSubtitleLines,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -642,6 +484,62 @@ fun GroupedRow(
                 modifier = Modifier.size(20.dp)
             )
         }
+    }
+}
+
+/**
+ * Accessible switch row where the entire row acts as a single merged TalkBack toggle target.
+ */
+@Composable
+fun ToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    testTag: String? = null
+) {
+    val c = TwinTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = Spacing.touchMin + 8.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) c.labelPrimary else c.labelTertiary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.labelSecondary,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled
+        )
     }
 }
 
@@ -671,7 +569,7 @@ fun StatusBanner(
             .fillMaxWidth()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
         shape = RoundedCornerShape(Radii.lg),
-        color = bg.copy(alpha = if (visuals.glassCards) 0.86f else 1f),
+        color = bg.copy(alpha = if (visuals.glassCards) 0.88f else 1f),
         border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
     ) {
         Row(
@@ -710,12 +608,12 @@ fun StatusBanner(
                     FilledTonalButton(
                         onClick = onAction,
                         shape = RoundedCornerShape(Radii.pill),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = fg.copy(alpha = 0.18f),
                             contentColor = fg
                         ),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = Spacing.touchMin)
                     ) {
                         Text(actionLabel, fontWeight = FontWeight.Bold)
                     }
@@ -748,7 +646,7 @@ fun AccountAvatar(
             .clip(CircleShape)
             .background(
                 Brush.linearGradient(
-                    listOf(bgColor, bgColor.copy(alpha = 0.78f))
+                    listOf(bgColor, bgColor.copy(alpha = 0.82f))
                 )
             ),
         contentAlignment = Alignment.Center
@@ -807,13 +705,14 @@ fun PrimaryButton(
 ) {
     val c = TwinTheme.colors
     val interaction = remember { MutableInteractionSource() }
-    val container = if (destructive) c.danger else c.accent
+    val container = if (destructive) LightDanger else c.accent
     val contentCol = if (destructive) Color.White else MaterialTheme.colorScheme.onPrimary
     Button(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interaction,
         shape = RoundedCornerShape(Radii.pill),
+        contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
         colors = ButtonDefaults.buttonColors(
             containerColor = container,
             contentColor = contentCol,
@@ -826,7 +725,12 @@ fun PrimaryButton(
             .pressScale(interaction, targetScale = 0.98f)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -849,17 +753,17 @@ fun EmptyStateView(
     ) {
         Box(
             modifier = Modifier
-                .size(96.dp)
-                .clip(RoundedCornerShape(30.dp))
+                .size(84.dp)
+                .clip(RoundedCornerShape(26.dp))
                 .background(visuals.headerBrush)
-                .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(30.dp)),
+                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(26.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(40.dp)
             )
         }
         Spacer(Modifier.height(Spacing.lg))
@@ -881,7 +785,7 @@ fun EmptyStateView(
             PrimaryButton(
                 text = actionLabel,
                 onClick = onAction,
-                modifier = Modifier.width(230.dp),
+                modifier = Modifier.widthIn(min = 200.dp, max = 320.dp),
                 testTag = "empty_state_cta"
             )
         }
@@ -920,40 +824,5 @@ fun SkeletonRow(modifier: Modifier = Modifier) {
                     .background(TwinTheme.colors.surfaceSecondary.copy(alpha = 0.65f))
             )
         }
-    }
-}
-
-@Composable
-fun LargeScreenTitle(
-    title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = Spacing.xxs, vertical = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.displayLarge,
-                color = TwinTheme.colors.labelPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            AnimatedVisibility(visible = !subtitle.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
-                Text(
-                    text = subtitle.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TwinTheme.colors.labelSecondary,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-        }
-        trailing?.invoke()
     }
 }

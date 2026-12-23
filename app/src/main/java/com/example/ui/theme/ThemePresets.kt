@@ -28,14 +28,35 @@ data class TwinThemePreset(
 )
 
 /**
- * Expressive Material 3 color palettes inspired by TwinnDroid's bold themes
- * paired with M3 Expressive tonal hierarchy.
+ * Material 3 color palettes starting with a clean, neutral single-accent default.
  */
 object TwinThemePresets {
     val all: List<TwinThemePreset> = listOf(
         TwinThemePreset(
+            id = "clean",
+            name = "Clean",
+            dark = ThemePalette(
+                primary = 0xFF60A5FA,
+                secondary = 0xFF60A5FA,
+                tertiary = 0xFF93C5FD,
+                background = 0xFF0E1116,
+                surface = 0xFF171B22,
+                headerStart = 0xFF141E30,
+                headerEnd = 0xFF1E3A5F
+            ),
+            light = ThemePalette(
+                primary = 0xFF1D4ED8,
+                secondary = 0xFF1D4ED8,
+                tertiary = 0xFF2563EB,
+                background = 0xFFF4F6F9,
+                surface = 0xFFFFFFFF,
+                headerStart = 0xFF162544,
+                headerEnd = 0xFF1D4ED8
+            )
+        ),
+        TwinThemePreset(
             id = "twinn",
-            name = "Cosmic Violet",
+            name = "Violet",
             dark = ThemePalette(
                 primary = 0xFFB9A3FF,
                 secondary = 0xFF2EE6B6,
@@ -225,10 +246,9 @@ fun ThemePalette.toM3ColorScheme(): ColorScheme {
     val rawSurf = Color(surface)
     val dark = rawBg.luminance() < 0.5f
 
-    // In light mode, softly tone the page so white glass cards lift cleanly off the animated canvas.
-    val bg = if (dark) rawBg else lerp(rawBg, Color(0xFFE7E4F0), 0.45f)
-    val surf = if (dark) rawSurf else lerp(bg, Color.White, 0.80f)
-    val onBg = if (dark) Color(0xFFECE8F7) else Color(0xFF161522)
+    val bg = rawBg
+    val surf = if (dark) rawSurf else Color.White
+    val onBg = if (dark) Color(0xFFF1F3F7) else Color(0xFF11141A)
     val base = if (dark) darkColorScheme() else lightColorScheme()
 
     val primaryContainer = if (dark) lerp(p, bg, 0.62f) else lerp(p, Color.White, 0.80f)

@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -39,6 +41,7 @@ fun MigrationSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(horizontal = Spacing.md)
                 .padding(bottom = Spacing.xl)
         ) {
@@ -82,10 +85,16 @@ fun MigrationSheet(
                 onClick = {
                     onDismiss()
                     onStartMigration()
-                }
+                },
+                testTag = "migration_start_button"
             )
             Spacer(Modifier.height(Spacing.xs))
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Spacing.touchMin)
+            ) {
                 Text("Not now", color = c.labelSecondary)
             }
         }

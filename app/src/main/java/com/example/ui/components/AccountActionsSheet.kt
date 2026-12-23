@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -21,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,6 +67,7 @@ fun AccountActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = Spacing.xl)
         ) {
             Row(
@@ -110,20 +115,46 @@ fun AccountActionsSheet(
                         },
                         testTag = "save_account_appearance"
                     )
+                    Spacer(Modifier.height(Spacing.xs))
+                    TextButton(
+                        onClick = { editing = false },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = Spacing.touchMin)
+                    ) {
+                        Text("Back", color = c.labelSecondary)
+                    }
                 }
             } else {
                 Spacer(Modifier.height(Spacing.xs))
                 GroupedRow(
                     title = "Rename & color",
-                    leading = { Icon(Icons.Rounded.Edit, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
-                    onClick = { editing = true },
+                    subtitle = if (canMutate) null else "Requires compatibility check",
+                    titleColor = if (canMutate) c.labelPrimary else c.labelTertiary,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            null,
+                            tint = if (canMutate) c.accent else c.labelTertiary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    onClick = if (canMutate) ({ editing = true }) else null,
                     testTag = "action_rename_account"
                 )
                 HairlineDivider(startIndent = 54.dp)
                 GroupedRow(
                     title = "Duplicate account",
                     subtitle = if (canMutate) "Copy into a new account slot" else "Requires compatibility check",
-                    leading = { Icon(Icons.Rounded.ContentCopy, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                    titleColor = if (canMutate) c.labelPrimary else c.labelTertiary,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            null,
+                            tint = if (canMutate) c.accent else c.labelTertiary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
                     onClick = if (canMutate) ({ onDismiss(); onDuplicate() }) else null,
                     testTag = "action_duplicate_account"
                 )
@@ -146,9 +177,20 @@ fun AccountActionsSheet(
                 HairlineDivider(startIndent = 54.dp)
                 GroupedRow(
                     title = "Reset account data",
-                    subtitle = "Moves data to Trash without erasing shared keys",
-                    titleColor = c.warning,
-                    leading = { Icon(Icons.Rounded.RestartAlt, null, tint = c.warning, modifier = Modifier.size(22.dp)) },
+                    subtitle = if (canMutate) {
+                        "Moves data to Trash without erasing shared keys"
+                    } else {
+                        "Requires compatibility check"
+                    },
+                    titleColor = if (canMutate) c.warning else c.labelTertiary,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.RestartAlt,
+                            null,
+                            tint = if (canMutate) c.warning else c.labelTertiary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
                     onClick = if (canMutate) ({ onDismiss(); onReset() }) else null,
                     testTag = "action_reset_account"
                 )
@@ -156,9 +198,20 @@ fun AccountActionsSheet(
                     HairlineDivider(startIndent = 54.dp)
                     GroupedRow(
                         title = "Move to Trash",
-                        subtitle = "Kept for 7 days so you can undo",
-                        titleColor = c.danger,
-                        leading = { Icon(Icons.Rounded.DeleteOutline, null, tint = c.danger, modifier = Modifier.size(22.dp)) },
+                        subtitle = if (canMutate) {
+                            "Kept for 7 days so you can undo"
+                        } else {
+                            "Requires compatibility check"
+                        },
+                        titleColor = if (canMutate) c.danger else c.labelTertiary,
+                        leading = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                null,
+                                tint = if (canMutate) c.danger else c.labelTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
                         onClick = if (canMutate) ({ onDismiss(); onDelete() }) else null,
                         testTag = "action_delete_account"
                     )

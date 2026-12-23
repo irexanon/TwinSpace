@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,13 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,6 +46,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,23 +57,21 @@ import com.example.data.BackdropStyle
 import com.example.data.SpacePreferences
 import com.example.ui.components.ConnectedButtonGroup
 import com.example.ui.components.GroupedCard
-import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ToggleRow
 import com.example.ui.components.TwinHeroHeader
 import com.example.ui.theme.Motion
 import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
-import com.example.ui.theme.TwinHaptics
 import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.TwinThemePreset
 import com.example.ui.theme.TwinThemePresets
 import com.example.ui.theme.pressScale
-import com.example.ui.theme.rememberTwinView
+import com.example.ui.theme.rememberReducedMotion
 
 /**
- * Live Appearance studio combining TwinnDroid's vibrant customization
- * with Material 3 Expressive connected groups and instant backdrop previews.
+ * Appearance settings screen with clean defaults and optional animated backdrops.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,7 +91,7 @@ fun AppearanceScreen(
     val c = TwinTheme.colors
     val currentMode = AppThemeMode.fromKey(preferences.themeMode)
     val currentBackdrop = BackdropStyle.fromKey(preferences.backdropStyle)
-    val view = rememberTwinView()
+    val reduced = rememberReducedMotion()
 
     LazyColumn(
         modifier = Modifier
@@ -115,8 +112,8 @@ fun AppearanceScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = c.surface.copy(alpha = 0.8f),
-                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.5f))
                 ) {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("appearance_back")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
@@ -125,12 +122,12 @@ fun AppearanceScreen(
                 Spacer(Modifier.width(Spacing.sm))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Appearance", style = MaterialTheme.typography.headlineSmall, color = c.labelPrimary)
-                    Text("Customize colors, motion, and cards", style = MaterialTheme.typography.bodySmall, color = c.labelSecondary)
+                    Text("Theme mode, accent color, and optional backdrop", style = MaterialTheme.typography.bodySmall, color = c.labelSecondary)
                 }
             }
         }
 
-        // Live preview of the Home Hero Header
+        // Non-interactive preview of the Home header (no dead action buttons)
         item(key = "live_preview") {
             Box(
                 modifier = Modifier
@@ -143,14 +140,15 @@ fun AppearanceScreen(
                     isProtectedReady = true,
                     onOpenAppearance = {},
                     onOpenSettings = {},
-                    applyStatusBarPadding = false
+                    applyStatusBarPadding = false,
+                    showActions = false
                 )
             }
         }
 
         item(key = "mode") {
             Column {
-                SectionHeader("Theme Mode")
+                SectionHeader("Theme mode")
                 GroupedCard {
                     Box(modifier = Modifier.padding(Spacing.sm)) {
                         ConnectedButtonGroup(
@@ -167,7 +165,7 @@ fun AppearanceScreen(
 
         item(key = "palettes") {
             Column {
-                SectionHeader("Color Palette")
+                SectionHeader("Accent palette")
                 GroupedCard {
                     Column(
                         modifier = Modifier.padding(Spacing.sm),
@@ -184,10 +182,7 @@ fun AppearanceScreen(
                                         preset = preset,
                                         isDark = c.isDark,
                                         selected = selected,
-                                        onClick = {
-                                            TwinHaptics.light(view)
-                                            onSelectPreset(preset.id)
-                                        },
+                                        onClick = { onSelectPreset(preset.id) },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -203,60 +198,66 @@ fun AppearanceScreen(
 
         item(key = "backdrop") {
             Column {
-                SectionHeader("Animated Background")
+                SectionHeader("Animated backdrop (optional)")
                 GroupedCard {
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(Spacing.sm),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        BackdropStyle.entries.forEach { style ->
-                            val selected = currentBackdrop == style
-                            val bg by animateColorAsState(
-                                targetValue = if (selected) c.accentContainer else c.surfaceSecondary.copy(alpha = 0.65f),
-                                animationSpec = tween(Motion.FADE_SHORT_MS),
-                                label = "bg_chip"
-                            )
-                            val fg by animateColorAsState(
-                                targetValue = if (selected) c.onAccentContainer else c.labelSecondary,
-                                animationSpec = tween(Motion.FADE_SHORT_MS),
-                                label = "fg_chip"
-                            )
-                            val interaction = remember { MutableInteractionSource() }
-                            Surface(
-                                shape = RoundedCornerShape(Radii.pill),
-                                color = bg,
-                                border = if (selected) BorderStroke(1.5.dp, c.accent) else BorderStroke(1.dp, c.separator.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .heightIn(min = Spacing.touchMin)
-                                    .pressScale(interaction)
-                                    .testTag("backdrop_${style.key.lowercase()}")
-                                    .clickable(
-                                        interactionSource = interaction,
-                                        indication = androidx.compose.material3.ripple(),
-                                        role = Role.RadioButton,
-                                        onClick = {
-                                            TwinHaptics.light(view)
-                                            onSelectBackdrop(style)
-                                        }
-                                    )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(modifier = Modifier.padding(Spacing.sm)) {
+                        Text(
+                            text = "Off by default. Pauses automatically when system reduced motion is enabled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.labelSecondary,
+                            modifier = Modifier.padding(horizontal = Spacing.xxs, vertical = Spacing.xxs)
+                        )
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Spacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BackdropStyle.entries.forEach { style ->
+                                val isSelected = currentBackdrop == style
+                                val bg by animateColorAsState(
+                                    targetValue = if (isSelected) c.accentContainer else c.surfaceSecondary.copy(alpha = 0.65f),
+                                    animationSpec = if (reduced) tween(0) else tween(Motion.FADE_SHORT_MS),
+                                    label = "bg_chip"
+                                )
+                                val fg by animateColorAsState(
+                                    targetValue = if (isSelected) c.onAccentContainer else c.labelSecondary,
+                                    animationSpec = if (reduced) tween(0) else tween(Motion.FADE_SHORT_MS),
+                                    label = "fg_chip"
+                                )
+                                val interaction = remember { MutableInteractionSource() }
+                                Surface(
+                                    shape = RoundedCornerShape(Radii.pill),
+                                    color = bg,
+                                    border = if (isSelected) BorderStroke(1.5.dp, c.accent) else BorderStroke(1.dp, c.separator.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .heightIn(min = Spacing.touchMin)
+                                        .pressScale(interaction)
+                                        .semantics { selected = isSelected }
+                                        .testTag("backdrop_${style.key.lowercase()}")
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = androidx.compose.material3.ripple(),
+                                            role = Role.RadioButton,
+                                            onClick = { onSelectBackdrop(style) }
+                                        )
                                 ) {
-                                    if (selected) {
-                                        Icon(Icons.Rounded.AutoAwesome, null, tint = fg, modifier = Modifier.size(16.dp))
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size(16.dp))
+                                        }
+                                        Text(
+                                            text = style.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = fg,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
                                     }
-                                    Text(
-                                        text = style.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = fg,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
                                 }
                             }
                         }
@@ -267,63 +268,48 @@ fun AppearanceScreen(
 
         item(key = "surface_toggles") {
             Column {
-                SectionHeader("Surfaces & Header")
+                SectionHeader("Surfaces & header")
                 GroupedCard {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        GroupedRow(
+                        ToggleRow(
                             title = "Material You (Dynamic Color)",
                             subtitle = "Match your phone wallpaper palette",
-                            trailing = {
-                                Switch(
-                                    checked = preferences.dynamicColor,
-                                    onCheckedChange = onToggleDynamicColor
-                                )
-                            }
+                            checked = preferences.dynamicColor,
+                            onCheckedChange = onToggleDynamicColor,
+                            testTag = "toggle_dynamic_color"
                         )
                         HairlineDivider()
                     }
-                    GroupedRow(
+                    ToggleRow(
                         title = "Pure Black (AMOLED)",
                         subtitle = "True black background in dark mode",
-                        trailing = {
-                            Switch(
-                                checked = preferences.pureBlack,
-                                onCheckedChange = onTogglePureBlack
-                            )
-                        }
+                        checked = preferences.pureBlack,
+                        onCheckedChange = onTogglePureBlack,
+                        testTag = "toggle_pure_black"
                     )
                     HairlineDivider()
-                    GroupedRow(
-                        title = "Translucent Glass Cards",
-                        subtitle = "Let the animated background softly shine through",
-                        trailing = {
-                            Switch(
-                                checked = preferences.glassCards,
-                                onCheckedChange = onToggleGlassCards
-                            )
-                        }
+                    ToggleRow(
+                        title = "Translucent cards",
+                        subtitle = "Let an enabled animated backdrop subtly show through",
+                        checked = preferences.glassCards,
+                        onCheckedChange = onToggleGlassCards,
+                        testTag = "toggle_glass_cards"
                     )
                     HairlineDivider()
-                    GroupedRow(
-                        title = "Card Outlines",
-                        subtitle = "Crisp luminous borders around cards and pills",
-                        trailing = {
-                            Switch(
-                                checked = preferences.cardOutlines,
-                                onCheckedChange = onToggleCardOutlines
-                            )
-                        }
+                    ToggleRow(
+                        title = "Card outlines",
+                        subtitle = "Show subtle borders around cards",
+                        checked = preferences.cardOutlines,
+                        onCheckedChange = onToggleCardOutlines,
+                        testTag = "toggle_card_outlines"
                     )
                     HairlineDivider()
-                    GroupedRow(
-                        title = "Floating Home Header",
-                        subtitle = "Inset rounded hero banner with all four corners curved",
-                        trailing = {
-                            Switch(
-                                checked = preferences.floatingHeader,
-                                onCheckedChange = onToggleFloatingHeader
-                            )
-                        }
+                    ToggleRow(
+                        title = "Floating home header",
+                        subtitle = "Inset rounded header banner on the home screen",
+                        checked = preferences.floatingHeader,
+                        onCheckedChange = onToggleFloatingHeader,
+                        testTag = "toggle_floating_header"
                     )
                 }
             }
@@ -349,11 +335,12 @@ private fun PresetSwatchCard(
         color = if (selected) c.accentContainer.copy(alpha = 0.65f) else c.surfaceSecondary.copy(alpha = 0.55f),
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
-            color = if (selected) c.accent else c.separator.copy(alpha = 0.35f)
+            color = if (selected) c.accent else c.separator.copy(alpha = 0.4f)
         ),
         modifier = modifier
             .heightIn(min = 66.dp)
             .pressScale(interaction)
+            .semantics { this.selected = selected }
             .testTag("preset_${preset.id}")
             .clickable(
                 interactionSource = interaction,
@@ -387,7 +374,7 @@ private fun PresetSwatchCard(
                         modifier = Modifier
                             .size(11.dp)
                             .clip(CircleShape)
-                            .background(Color(palette.secondary))
+                            .background(Color(palette.primary))
                     )
                 }
             }
@@ -397,7 +384,7 @@ private fun PresetSwatchCard(
                 style = MaterialTheme.typography.labelLarge,
                 color = c.labelPrimary,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

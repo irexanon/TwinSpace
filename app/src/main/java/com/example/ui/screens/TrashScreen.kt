@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,16 +28,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.SizeCacheStore
 import com.example.domain.TrashItem
 import com.example.domain.TrashOrigin
+import com.example.ui.components.BannerTone
 import com.example.ui.components.ConfirmSheet
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.StatusBanner
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
 import java.util.concurrent.TimeUnit
@@ -48,7 +52,10 @@ fun TrashScreen(
     onBack: () -> Unit,
     onRestore: (TrashItem) -> Unit,
     onDeleteForever: (String) -> Unit,
-    onEmptyTrash: () -> Unit
+    onEmptyTrash: () -> Unit,
+    canMutate: Boolean = true,
+    probeBlockReason: String? = null,
+    onOpenProbe: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     var confirmEmpty by remember { mutableStateOf(false) }
@@ -67,7 +74,7 @@ fun TrashScreen(
                     .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("trash_back")) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
                 }
                 Spacer(Modifier.width(Spacing.xxs))
@@ -80,10 +87,29 @@ fun TrashScreen(
                     )
                 }
                 if (items.isNotEmpty()) {
-                    TextButton(onClick = { confirmEmpty = true }) {
-                        Text("Empty", color = c.danger)
+                    TextButton(
+                        onClick = { confirmEmpty = true },
+                        enabled = canMutate,
+                        modifier = Modifier
+                            .heightIn(min = Spacing.touchMin)
+                            .testTag("trash_empty_button")
+                    ) {
+                        Text("Empty", color = if (canMutate) c.danger else c.labelTertiary)
                     }
                 }
+            }
+        }
+
+        if (!canMutate && !probeBlockReason.isNullOrBlank()) {
+            item {
+                StatusBanner(
+                    title = "Trash actions locked until check passes",
+                    body = probeBlockReason,
+                    tone = BannerTone.WARNING,
+                    actionLabel = stringResource(R.string.banner_probe_action),
+                    onAction = onOpenProbe,
+                    modifier = Modifier.padding(horizontal = Spacing.md)
+                )
             }
         }
 
@@ -110,12 +136,28 @@ fun TrashScreen(
                                 subtitle = "${item.origin.label} · ${item.packageName} · ${SizeCacheStore.formatBytes(item.sizeBytes)} · ${daysLeft}d left",
                                 trailing = {
                                     if (canUndo) {
-                                        IconButton(onClick = { onRestore(item) }) {
-                                            Icon(Icons.Rounded.RestoreFromTrash, "Restore", tint = c.accent)
+                                        IconButton(
+                                            onClick = { onRestore(item) },
+                                            enabled = canMutate,
+                                            modifier = Modifier.testTag("trash_restore_${item.trashId}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.RestoreFromTrash,
+                                                "Restore ${item.displayName}",
+                                                tint = if (canMutate) c.accent else c.labelTertiary
+                                            )
                                         }
                                     }
-                                    IconButton(onClick = { deleteTarget = item }) {
-                                        Icon(Icons.Rounded.DeleteOutline, "Delete forever", tint = c.danger)
+                                    IconButton(
+                                        onClick = { deleteTarget = item },
+                                        enabled = canMutate,
+                                        modifier = Modifier.testTag("trash_delete_${item.trashId}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            "Delete ${item.displayName} forever",
+                                            tint = if (canMutate) c.danger else c.labelTertiary
+                                        )
                                     }
                                 }
                             )

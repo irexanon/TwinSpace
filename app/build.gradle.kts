@@ -18,7 +18,7 @@ android {
     minSdk = 26
     targetSdk = 37
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0.0-beta1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -131,7 +131,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.libsu.core)
   implementation(libs.libsu.service)
-  implementation(libs.libsu.nio)
+  // implementation(libs.libsu.nio)
   implementation(libs.androidx.biometric)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)

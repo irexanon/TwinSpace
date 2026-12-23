@@ -6,14 +6,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,8 +24,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +38,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountColor
 import com.example.ui.theme.Spacing
@@ -47,10 +53,14 @@ fun CreateAccountSheet(
     externalIsolationAvailable: Boolean,
     defaultIncludeExternal: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (name: String, colorKey: String, includeExternal: Boolean) -> Unit
+    onCreate: (name: String, colorKey: String, includeExternal: Boolean) -> Unit,
+    title: String = "New account",
+    subtitle: String = "Starts clean for $appLabel. Switch to it anytime to sign in.",
+    submitLabel: String = "Create account",
+    initialName: String = ""
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var name by remember { mutableStateOf("") }
+    var name by remember(initialName) { mutableStateOf(initialName) }
     var selectedColor by remember { mutableStateOf(AccountColor.BLUE.key) }
     var includeExt by remember { mutableStateOf(defaultIncludeExternal && externalIsolationAvailable) }
 
@@ -62,17 +72,18 @@ fun CreateAccountSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.md)
                 .padding(bottom = Spacing.xl)
         ) {
             Text(
-                text = "New account",
+                text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = TwinTheme.colors.labelPrimary
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "Starts clean for $appLabel. Switch to it anytime to sign in.",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = TwinTheme.colors.labelSecondary
             )
@@ -101,62 +112,62 @@ fun CreateAccountSheet(
                 onSelect = { selectedColor = it }
             )
 
-            Spacer(Modifier.height(Spacing.md))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Separate external files",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (externalIsolationAvailable) TwinTheme.colors.labelPrimary else TwinTheme.colors.labelTertiary
-                    )
-                    Text(
-                        text = if (externalIsolationAvailable) {
-                            "Also switch this app's Android/data folder."
-                        } else {
-                            "Unavailable: external folder check did not pass."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TwinTheme.colors.labelSecondary
-                    )
-                }
-                Spacer(Modifier.width(Spacing.sm))
-                Switch(
-                    checked = includeExt && externalIsolationAvailable,
-                    enabled = externalIsolationAvailable,
-                    onCheckedChange = { includeExt = it }
-                )
-            }
+            Spacer(Modifier.height(Spacing.sm))
+            ToggleRow(
+                title = "Separate external files",
+                subtitle = if (externalIsolationAvailable) {
+                    "Also switch this app's Android/data folder."
+                } else {
+                    "Unavailable: external folder check did not pass."
+                },
+                checked = includeExt && externalIsolationAvailable,
+                enabled = externalIsolationAvailable,
+                onCheckedChange = { includeExt = it },
+                modifier = Modifier.padding(horizontal = 0.dp)
+            )
 
-            Spacer(Modifier.height(Spacing.lg))
+            Spacer(Modifier.height(Spacing.md))
             PrimaryButton(
-                text = "Create account",
+                text = submitLabel,
                 onClick = {
                     onCreate(name.trim().ifEmpty { "Account" }, selectedColor, includeExt && externalIsolationAvailable)
                 },
                 testTag = "create_account_submit"
             )
+            Spacer(Modifier.height(Spacing.xs))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Spacing.touchMin)
+            ) {
+                Text("Cancel", color = TwinTheme.colors.labelSecondary)
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ColorPickerRow(
     selectedKey: String,
     onSelect: (String) -> Unit
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         AccountColor.entries.forEach { color ->
-            val selected = color.key == selectedKey
+            val isSelected = color.key == selectedKey
             Box(
                 modifier = Modifier
                     .size(Spacing.touchMin)
                     .clip(CircleShape)
+                    .semantics {
+                        contentDescription = "${color.label} color"
+                        selected = isSelected
+                    }
                     .clickable(role = Role.RadioButton) { onSelect(color.key) },
                 contentAlignment = Alignment.Center
             ) {
@@ -166,15 +177,15 @@ fun ColorPickerRow(
                         .clip(CircleShape)
                         .background(Color(color.argb))
                         .then(
-                            if (selected) Modifier.border(2.5.dp, TwinTheme.colors.labelPrimary, CircleShape)
+                            if (isSelected) Modifier.border(2.5.dp, TwinTheme.colors.labelPrimary, CircleShape)
                             else Modifier
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (selected) {
+                    if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
-                            contentDescription = color.label,
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(16.dp)
                         )

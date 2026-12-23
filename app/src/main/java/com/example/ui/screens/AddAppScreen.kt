@@ -50,7 +50,9 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.SkeletonRow
 import com.example.ui.components.StatusBanner
+import com.example.ui.components.ToggleRow
 import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
@@ -66,7 +68,8 @@ fun AddAppScreen(
     onToggleSystemApps: (Boolean) -> Unit,
     onRequestIcon: (String) -> Unit,
     onOpenProbe: () -> Unit,
-    onAddApp: (InstalledAppSummary) -> Unit
+    onAddApp: (InstalledAppSummary) -> Unit,
+    isLoading: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     var query by remember { mutableStateOf("") }
@@ -162,28 +165,25 @@ fun AddAppScreen(
 
         item(key = "sys_toggle") {
             GroupedCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.add_show_system),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = c.labelPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Switch(
-                        checked = showSystemApps,
-                        onCheckedChange = onToggleSystemApps,
-                        modifier = Modifier.testTag("toggle_system_apps")
-                    )
-                }
+                ToggleRow(
+                    title = stringResource(R.string.add_show_system),
+                    checked = showSystemApps,
+                    onCheckedChange = onToggleSystemApps,
+                    testTag = "toggle_system_apps"
+                )
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (isLoading && installedApps.isEmpty()) {
+            item(key = "loading") {
+                GroupedCard {
+                    repeat(5) { idx ->
+                        if (idx > 0) HairlineDivider()
+                        SkeletonRow()
+                    }
+                }
+            }
+        } else if (filtered.isEmpty()) {
             item(key = "empty") {
                 EmptyStateView(
                     icon = Icons.Rounded.Search,

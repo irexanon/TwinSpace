@@ -5,10 +5,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ fun AppPrivacySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = Spacing.xl)
         ) {
             Column(modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)) {
@@ -53,63 +55,54 @@ fun AppPrivacySheet(
             }
             Spacer(Modifier.height(Spacing.xs))
 
-            GroupedRow(
+            ToggleRow(
                 title = "Block internet access",
                 subtitle = if (app.uid > 10000) "Uses kernel firewall rules for UID ${app.uid}" else "Unavailable",
-                trailing = {
-                    Switch(
-                        checked = privacy.isNetBlocked,
-                        enabled = app.uid > 10000,
-                        onCheckedChange = onToggleNetwork
-                    )
-                }
+                checked = privacy.isNetBlocked,
+                enabled = app.uid > 10000,
+                onCheckedChange = onToggleNetwork,
+                testTag = "privacy_toggle_network"
             )
             HairlineDivider()
-            GroupedRow(
+            ToggleRow(
                 title = "Mute notifications",
-                trailing = {
-                    Switch(
-                        checked = privacy.isNotifMuted,
-                        onCheckedChange = { onSetAppOp("POST_NOTIFICATION", it) }
-                    )
-                }
+                checked = privacy.isNotifMuted,
+                onCheckedChange = { onSetAppOp("POST_NOTIFICATION", it) },
+                testTag = "privacy_toggle_notifications"
             )
             HairlineDivider()
-            GroupedRow(
+            ToggleRow(
                 title = "Restrict background activity",
-                trailing = {
-                    Switch(
-                        checked = privacy.isBgRestricted,
-                        onCheckedChange = { onSetAppOp("RUN_IN_BACKGROUND", it) }
-                    )
-                }
+                checked = privacy.isBgRestricted,
+                onCheckedChange = { onSetAppOp("RUN_IN_BACKGROUND", it) },
+                testTag = "privacy_toggle_background"
             )
             HairlineDivider()
-            GroupedRow(
+            ToggleRow(
                 title = "Block clipboard reading",
-                trailing = {
-                    Switch(
-                        checked = privacy.isClipboardBlocked,
-                        onCheckedChange = { onSetAppOp("READ_CLIPBOARD", it) }
-                    )
-                }
+                checked = privacy.isClipboardBlocked,
+                onCheckedChange = { onSetAppOp("READ_CLIPBOARD", it) },
+                testTag = "privacy_toggle_clipboard"
             )
             HairlineDivider()
             GroupedRow(
                 title = if (app.isFrozen) "Unfreeze app" else "Freeze app",
                 titleColor = if (app.isFrozen) c.success else c.accent,
-                onClick = onToggleFreeze
+                onClick = onToggleFreeze,
+                testTag = "privacy_toggle_freeze"
             )
             HairlineDivider()
             GroupedRow(
                 title = "Force stop",
-                onClick = onForceStop
+                onClick = onForceStop,
+                testTag = "privacy_force_stop"
             )
             HairlineDivider()
             GroupedRow(
                 title = "Clear cache only",
                 subtitle = "Removes temporary cache files, never account logins",
-                onClick = onClearCache
+                onClick = onClearCache,
+                testTag = "privacy_clear_cache"
             )
         }
     }

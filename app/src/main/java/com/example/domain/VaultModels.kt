@@ -186,7 +186,8 @@ sealed class EngineResult<out T> {
         val title: String,
         val detail: String,
         val nextStep: String,
-        val errno: Int = 0
+        val errno: Int = 0,
+        val diagnosticReport: String? = null
     ) : EngineResult<Nothing>()
 }
 
