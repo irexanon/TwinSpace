@@ -1,430 +1,784 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddCircle
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.ShortcutHelper
+import com.example.domain.AccountSlot
+import com.example.domain.ManagedAppRecord
+import com.example.ui.components.AccountActionsSheet
 import com.example.ui.components.AppPrivacySheet
-import com.example.ui.components.CreateContainerSheet
-import com.example.ui.components.PillTabBar
-import com.example.ui.components.PillTabItem
-import com.example.ui.components.SlotActionsSheet
+import com.example.ui.components.ConfirmSheet
+import com.example.ui.components.CreateAccountSheet
+import com.example.ui.components.PasswordSheet
+import com.example.ui.components.PrimaryButton
+import com.example.ui.components.RemoveAppSheet
+import com.example.ui.screens.AboutLimitsScreen
+import com.example.ui.screens.AccountsScreen
 import com.example.ui.screens.AddAppScreen
+import com.example.ui.screens.AdvancedScreen
+import com.example.ui.screens.AppDetailScreen
 import com.example.ui.screens.AppearanceScreen
-import com.example.ui.screens.ContainersScreen
-import com.example.ui.screens.EngineScreen
+import com.example.ui.screens.BackupsScreen
+import com.example.ui.screens.DiagnosticsScreen
+import com.example.ui.screens.MigrationSheet
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.ProbeScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TrashScreen
 import com.example.ui.theme.AnimatedBackdrop
-import com.example.ui.theme.RootSpaceTheme
+import com.example.ui.theme.Motion
+import com.example.ui.theme.Radii
+import com.example.ui.theme.Spacing
+import com.example.ui.theme.TwinHaptics
+import com.example.ui.theme.TwinSpaceTheme
+import com.example.ui.theme.TwinTheme
+import com.example.ui.theme.pressScale
+import com.example.ui.theme.rememberReducedMotion
+import com.example.viewmodel.AppErrorUi
 import com.example.viewmodel.TwinSpaceViewModel
+import com.example.viewmodel.UiEvent
 import kotlinx.coroutines.launch
-import kotlin.math.absoluteValue
 
-private enum class AppScreen {
-    HOME,
-    APPEARANCE,
-    SETTINGS
+private sealed class SubRoute {
+    data object None : SubRoute()
+    data object AddApp : SubRoute()
+    data object Settings : SubRoute()
+    data class AppDetail(val packageName: String) : SubRoute()
+    data object Appearance : SubRoute()
+    data object Trash : SubRoute()
+    data object Backups : SubRoute()
+    data object Diagnostics : SubRoute()
+    data object Probe : SubRoute()
+    data object Advanced : SubRoute()
+    data object About : SubRoute()
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: TwinSpaceViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.handleShortcutIntent(intent)
+
         setContent {
-            TwinSpaceApp()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            TwinSpaceTheme(preferences = state.preferences) {
+                if (state.lockedByBiometric) {
+                    BiometricLockScreen(
+                        onUnlockClick = { promptBiometric { viewModel.unlockBiometric() } }
+                    )
+                    LaunchedEffect(Unit) {
+                        promptBiometric { viewModel.unlockBiometric() }
+                    }
+                } else {
+                    TwinSpaceAppRoot(viewModel = viewModel)
+                }
+            }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleShortcutIntent(intent)
+    }
+
+    private fun promptBiometric(onSuccess: () -> Unit) {
+        val manager = BiometricManager.from(this)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            onSuccess()
+            return
+        }
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock TwinSpace")
+            .setSubtitle("Confirm your identity to view or switch accounts")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
     }
 }
 
 @Composable
-fun TwinSpaceApp(viewModel: TwinSpaceViewModel = viewModel()) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val commandLog by viewModel.commandLog.collectAsStateWithLifecycle()
-
-    var currentScreen by rememberSaveable { mutableStateOf(AppScreen.HOME) }
-
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
-
-    // Clean 3-tab floating pill dock: Apps · Add App · Root
-    val tabs = remember {
-        listOf(
-            PillTabItem("Apps", Icons.Rounded.Layers, "nav_containers"),
-            PillTabItem("Add App", Icons.Rounded.AddCircle, "nav_add_app"),
-            PillTabItem("Root", Icons.Rounded.Terminal, "nav_root")
-        )
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.toastEvents.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
-        }
-    }
-
-    BackHandler(enabled = currentScreen != AppScreen.HOME) {
-        currentScreen = AppScreen.HOME
-    }
-
-    BackHandler(enabled = currentScreen == AppScreen.HOME && pagerState.currentPage != 0) {
-        coroutineScope.launch {
-            pagerState.animateScrollToPage(
-                0,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-            )
-        }
-    }
-
-    RootSpaceTheme(preferences = preferences) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val useNavRail = maxWidth >= 700.dp
-                val bottomInset = PaddingValues(bottom = if (useNavRail) 16.dp else 0.dp)
-
-                AnimatedBackdrop()
-
-                AnimatedContent(
-                    targetState = currentScreen,
-                    transitionSpec = {
-                        val forward = targetState.ordinal > initialState.ordinal
-                        val enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { w ->
-                            if (forward) w / 4 else -w / 4
-                        } + fadeIn(tween(220))
-                        val exit = slideOutHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { w ->
-                            if (forward) -w / 6 else w / 6
-                        } + fadeOut(tween(160))
-                        enter togetherWith exit
-                    },
-                    label = "twinspace_screen"
-                ) { screen ->
-                    when (screen) {
-                        AppScreen.HOME -> {
-                            val pagerContent: @Composable (Modifier) -> Unit = { mod ->
-                                Box(
-                                    modifier = mod,
-                                    contentAlignment = Alignment.TopCenter
-                                ) {
-                                    HorizontalPager(
-                                        state = pagerState,
-                                        beyondViewportPageCount = 1,
-                                        key = { it },
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .widthIn(max = 760.dp)
-                                    ) { page ->
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    val offset = pagerState.getOffsetDistanceInPages(page)
-                                                        .absoluteValue.coerceIn(0f, 1f)
-                                                    alpha = lerp(1f, 0.35f, offset)
-                                                    val scale = lerp(1f, 0.94f, offset)
-                                                    scaleX = scale
-                                                    scaleY = scale
-                                                }
-                                        ) {
-                                            when (page) {
-                                                0 -> ContainersScreen(
-                                                    uiState = uiState,
-                                                    bottomBarInset = bottomInset,
-                                                    getAppIcon = viewModel::getAppIcon,
-                                                    onOpenAppearance = { currentScreen = AppScreen.APPEARANCE },
-                                                    onOpenSettings = { currentScreen = AppScreen.SETTINGS },
-                                                    onRequestRoot = viewModel::refreshAll,
-                                                    onNavigateToAddApp = {
-                                                        coroutineScope.launch {
-                                                            pagerState.animateScrollToPage(
-                                                                1,
-                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                                            )
-                                                        }
-                                                    },
-                                                    onAddSlot = viewModel::openCreateSlotSheet,
-                                                    onOpenApp = viewModel::launchApp,
-                                                    onSwitchSlot = { app, slot ->
-                                                        viewModel.switchToSlot(app, slot, launchOverride = true)
-                                                    },
-                                                    onInspectSlot = viewModel::inspectSlot,
-                                                    onInspectAppPrivacy = viewModel::inspectAppPrivacy
-                                                )
-
-                                                1 -> AddAppScreen(
-                                                    uiState = uiState,
-                                                    showSystemApps = preferences.showSystemApps,
-                                                    bottomBarInset = bottomInset,
-                                                    getAppIcon = viewModel::getAppIcon,
-                                                    onQueryChange = viewModel::updateAddQuery,
-                                                    onToggleShowSystem = viewModel::setShowSystemApps,
-                                                    onEnrollApp = { hostApp ->
-                                                        viewModel.enrollHostApp(hostApp, openNewSlotSheet = true)
-                                                        coroutineScope.launch {
-                                                            pagerState.animateScrollToPage(
-                                                                0,
-                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                                            )
-                                                        }
-                                                    },
-                                                    onAddSlotForManaged = { managed ->
-                                                        viewModel.openCreateSlotSheet(managed)
-                                                        coroutineScope.launch {
-                                                            pagerState.animateScrollToPage(
-                                                                0,
-                                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                                            )
-                                                        }
-                                                    }
-                                                )
-
-                                                else -> EngineScreen(
-                                                    uiState = uiState,
-                                                    commandLog = commandLog,
-                                                    bottomBarInset = bottomInset,
-                                                    onRefresh = viewModel::refreshAll,
-                                                    onStopAllManaged = viewModel::stopAllManagedApps,
-                                                    onVerifyVault = viewModel::verifyVault,
-                                                    onClearLog = viewModel::clearCommandLog,
-                                                    onCopiedLog = {
-                                                        coroutineScope.launch {
-                                                            snackbarHostState.showSnackbar("Audit log copied")
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (useNavRail) {
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    NavigationRail(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.8f),
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .statusBarsPadding()
-                                    ) {
-                                        Spacer(Modifier.size(16.dp))
-                                        tabs.forEachIndexed { idx, tab ->
-                                            NavigationRailItem(
-                                                selected = pagerState.targetPage == idx,
-                                                onClick = {
-                                                    coroutineScope.launch {
-                                                        pagerState.animateScrollToPage(
-                                                            idx,
-                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                                        )
-                                                    }
-                                                },
-                                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                                label = { Text(tab.label) },
-                                                modifier = Modifier.testTag(tab.tag)
-                                            )
-                                        }
-                                    }
-                                    pagerContent(Modifier.weight(1f).fillMaxHeight())
-                                }
-                            } else {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    pagerContent(Modifier.fillMaxSize())
-                                    PillTabBar(
-                                        tabs = tabs,
-                                        selected = pagerState.targetPage,
-                                        onSelect = { idx ->
-                                            coroutineScope.launch {
-                                                pagerState.animateScrollToPage(
-                                                    idx,
-                                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.align(Alignment.BottomCenter)
-                                    )
-                                }
-                            }
-                        }
-
-                        AppScreen.APPEARANCE -> AppearanceScreen(
-                            preferences = preferences,
-                            onBack = { currentScreen = AppScreen.HOME },
-                            onSelectPreset = viewModel::setThemePreset,
-                            onSelectMode = viewModel::setThemeMode,
-                            onSelectBgAnimation = viewModel::setBgAnimation,
-                            onSelectHeaderStyle = viewModel::setHeaderStyle,
-                            onGlassCardsChange = viewModel::setGlassCards,
-                            onCardOutlinesChange = viewModel::setCardOutlines,
-                            onPureBlackChange = viewModel::setPureBlack
-                        )
-
-                        AppScreen.SETTINGS -> SettingsScreen(
-                            preferences = preferences,
-                            onBack = { currentScreen = AppScreen.HOME },
-                            onOpenAppearance = { currentScreen = AppScreen.APPEARANCE },
-                            onAutoLaunchChange = viewModel::setAutoLaunchOnSwitch,
-                            onIsolateExternalChange = viewModel::setIsolateExternalByDefault,
-                            onShowSystemAppsChange = viewModel::setShowSystemApps
-                        )
-                    }
-                }
-
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = if (currentScreen == AppScreen.HOME && !useNavRail) 78.dp else 16.dp)
-                )
-
-                AnimatedVisibility(
-                    visible = uiState.isBusy,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedBackdrop(style = visuals.backdropStyle)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(Radii.xl),
+                color = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
+                border = BorderStroke(1.dp, c.separator.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .widthIn(max = 330.dp)
+                    .padding(Spacing.lg)
+            ) {
+                Column(
+                    modifier = Modifier.padding(Spacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.45f)),
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(visuals.headerBrush)
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 8.dp
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                Text(
-                                    text = uiState.busyMessage ?: "Running root action…",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
+                        Icon(Icons.Rounded.Lock, null, tint = Color.White, modifier = Modifier.size(34.dp))
+                    }
+                    Spacer(Modifier.height(Spacing.md))
+                    Text("TwinSpace is locked", style = MaterialTheme.typography.headlineSmall, color = c.labelPrimary)
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        "Verify your identity to access your accounts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.labelSecondary
+                    )
+                    Spacer(Modifier.height(Spacing.lg))
+                    PrimaryButton(text = "Unlock", onClick = onUnlockClick)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val view = LocalView.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    val reduced = rememberReducedMotion()
+
+    var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
+    var appearanceReturnToSettings by remember { mutableStateOf(false) }
+    var probeReturnRoute by remember { mutableStateOf<SubRoute>(SubRoute.Diagnostics) }
+    var showProbeDuringOnboarding by remember { mutableStateOf(false) }
+
+    // Sheet states
+    var createForApp by remember { mutableStateOf<ManagedAppRecord?>(null) }
+    var actionsTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
+    var duplicateTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
+    var resetTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
+    var deleteTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
+    var removeAppTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
+    var privacyTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
+    var showMigrationSheet by remember { mutableStateOf(false) }
+    var errorDialog by remember { mutableStateOf<AppErrorUi?>(null) }
+
+    // SAF encrypted backup export/restore state
+    var pendingExportTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
+    var pendingExportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null && pendingExportTarget != null) {
+            pendingExportUri = uri
+        } else {
+            pendingExportTarget = null
+        }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingRestoreUri = uri
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { event ->
+            when (event) {
+                is UiEvent.Message -> snackbarHostState.showSnackbar(event.text)
+                is UiEvent.UndoTrash -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = event.text,
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed && event.item.slotId.isNotBlank()) {
+                        viewModel.restoreTrashItem(event.item)
+                    }
+                }
+                is UiEvent.Error -> errorDialog = event.error
+                UiEvent.ConfirmHaptic -> TwinHaptics.confirm(view)
+                UiEvent.RejectHaptic -> TwinHaptics.reject(view)
+            }
+        }
+    }
+
+    // Show onboarding before first use (allows opening Probe right inside onboarding!).
+    if (!state.preferences.onboardingCompleted && !state.isInitializing) {
+        if (showProbeDuringOnboarding) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AnimatedBackdrop(style = visuals.backdropStyle)
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                ) { padding ->
+                    Box(Modifier.padding(padding)) {
+                        ProbeScreen(
+                            isProbing = state.isProbing,
+                            probeGate = state.probeGate,
+                            report = state.probeReport,
+                            rebootState = state.rebootState,
+                            rebootVerifyReport = state.rebootVerifyReport,
+                            onBack = { showProbeDuringOnboarding = false },
+                            onRunProbe = viewModel::runCompatibilityProbe,
+                            onPrepareReboot = viewModel::prepareRebootProbe,
+                            onVerifyReboot = viewModel::verifyRebootProbe,
+                            onCleanupReboot = viewModel::cleanupRebootProbe,
+                            onCopiedReport = {
+                                uiScope.launch { snackbarHostState.showSnackbar("Report copied") }
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            OnboardingScreen(
+                rootGranted = state.rootGranted,
+                probeGate = state.probeGate,
+                onRequestRoot = viewModel::requestRootAccess,
+                onOpenProbe = { showProbeDuringOnboarding = true },
+                onFinish = { goToAdd ->
+                    viewModel.completeOnboarding()
+                    if (goToAdd) subRoute = SubRoute.AddApp
+                }
+            )
+        }
+        return
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Full-bleed silky animated atmospheric backdrop behind all screens
+        AnimatedBackdrop(style = visuals.backdropStyle)
+
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                Box(modifier = Modifier.navigationBarsPadding()) {
+                    SnackbarHost(snackbarHostState)
+                }
+            },
+            floatingActionButton = {
+                if (subRoute == SubRoute.None) {
+                    val fabInteraction = remember { MutableInteractionSource() }
+                    FloatingActionButton(
+                        onClick = {
+                            TwinHaptics.light(view)
+                            subRoute = SubRoute.AddApp
+                        },
+                        interactionSource = fabInteraction,
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = c.accent,
+                        contentColor = Color.White,
+                        elevation = FloatingActionButtonDefaults.elevation(
+                            defaultElevation = 8.dp,
+                            pressedElevation = 3.dp
+                        ),
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .pressScale(fabInteraction, targetScale = 0.92f)
+                            .testTag("home_fab_add")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.nav_add_app),
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+            }
+        ) { _ ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = Spacing.maxContentWidth)
+                        .fillMaxSize()
+                ) {
+                    SharedTransitionLayout {
+                        AnimatedContent(
+                            targetState = subRoute,
+                            transitionSpec = {
+                                if (reduced) {
+                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                } else {
+                                    (fadeIn(tween(Motion.FADE_MED_MS)) + scaleIn(
+                                        initialScale = 0.98f,
+                                        animationSpec = tween(Motion.FADE_MED_MS)
+                                    )) togetherWith fadeOut(tween(Motion.FADE_SHORT_MS))
+                                }
+                            },
+                            label = "main_nav"
+                        ) { target ->
+                            // Home hero header handles status bar insets edge-to-edge;
+                            // Appearance handles its own status bar inset inside its list.
+                            val screenMod = when (target) {
+                                SubRoute.None -> Modifier.fillMaxSize()
+                                SubRoute.Appearance -> Modifier.fillMaxSize().navigationBarsPadding()
+                                else -> Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                            }
+                            Box(modifier = screenMod) {
+                                when (target) {
+                                    SubRoute.None -> AccountsScreen(
+                                        isLoading = state.isInitializing,
+                                        rootGranted = state.rootGranted,
+                                        legacyComExampleInstalled = state.legacyComExampleInstalled,
+                                        probeGate = state.probeGate,
+                                        migrationState = state.migrationState,
+                                        recoveryBanner = state.recoveryBanner,
+                                        managedApps = state.managedApps,
+                                        appIcons = state.appIcons,
+                                        switchProgress = state.switchProgress,
+                                        verifiedPulseKey = state.verifiedPulseKey,
+                                        sharedTransitionScope = this@SharedTransitionLayout,
+                                        animatedContentScope = this@AnimatedContent,
+                                        onRequestRoot = viewModel::requestRootAccess,
+                                        onOpenAppearance = {
+                                            appearanceReturnToSettings = false
+                                            subRoute = SubRoute.Appearance
+                                        },
+                                        onOpenProbe = {
+                                            probeReturnRoute = SubRoute.None
+                                            subRoute = SubRoute.Probe
+                                        },
+                                        onOpenMigration = { showMigrationSheet = true },
+                                        onDismissRecovery = viewModel::dismissRecoveryBanner,
+                                        onOpenSettings = { subRoute = SubRoute.Settings },
+                                        onAddApp = { subRoute = SubRoute.AddApp },
+                                        onOpenAppDetail = { app -> subRoute = SubRoute.AppDetail(app.packageName) },
+                                        onSwitchAccount = { app, slot -> viewModel.switchAccount(app.packageName, slot.id) },
+                                        onOpenAccountActions = { app, slot -> actionsTarget = app to slot }
+                                    )
+                                    SubRoute.AddApp -> AddAppScreen(
+                                        installedApps = state.installedApps,
+                                        appIcons = state.appIcons,
+                                        showSystemApps = state.preferences.showSystemApps,
+                                        canMutate = state.probeGate.canMutateAccounts,
+                                        probeBlockReason = state.probeGate.blockReason(),
+                                        onBack = { subRoute = SubRoute.None },
+                                        onToggleSystemApps = viewModel::setShowSystemApps,
+                                        onRequestIcon = viewModel::requestIcon,
+                                        onOpenProbe = {
+                                            probeReturnRoute = SubRoute.AddApp
+                                            subRoute = SubRoute.Probe
+                                        },
+                                        onAddApp = { app ->
+                                            viewModel.enrollApp(app.packageName) { ok ->
+                                                if (ok) {
+                                                    subRoute = SubRoute.AppDetail(app.packageName)
+                                                }
+                                            }
+                                        }
+                                    )
+                                    SubRoute.Settings -> SettingsScreen(
+                                        preferences = state.preferences,
+                                        probeGate = state.probeGate,
+                                        trashCount = state.trashItems.size,
+                                        trashBytes = state.trashTotalBytes,
+                                        migrationState = state.migrationState,
+                                        onBack = { subRoute = SubRoute.None },
+                                        onSelectTheme = viewModel::setThemeMode,
+                                        onOpenAppearance = {
+                                            appearanceReturnToSettings = true
+                                            subRoute = SubRoute.Appearance
+                                        },
+                                        onToggleBiometric = viewModel::setBiometricLock,
+                                        onToggleAutoLaunch = viewModel::setAutoLaunch,
+                                        onToggleIsolateExt = viewModel::setIsolateExternal,
+                                        onOpenBackups = { subRoute = SubRoute.Backups },
+                                        onOpenTrash = { subRoute = SubRoute.Trash },
+                                        onOpenMigration = { showMigrationSheet = true },
+                                        onOpenDiagnostics = { subRoute = SubRoute.Diagnostics },
+                                        onOpenAdvanced = { subRoute = SubRoute.Advanced },
+                                        onOpenAbout = { subRoute = SubRoute.About }
+                                    )
+                                    SubRoute.Appearance -> AppearanceScreen(
+                                        preferences = state.preferences,
+                                        onBack = {
+                                            subRoute = if (appearanceReturnToSettings) SubRoute.Settings else SubRoute.None
+                                        },
+                                        onSelectThemeMode = viewModel::setThemeMode,
+                                        onSelectPreset = viewModel::setThemePreset,
+                                        onSelectBackdrop = viewModel::setBackdropStyle,
+                                        onToggleDynamicColor = viewModel::setDynamicColor,
+                                        onTogglePureBlack = viewModel::setPureBlack,
+                                        onToggleGlassCards = viewModel::setGlassCards,
+                                        onToggleCardOutlines = viewModel::setCardOutlines,
+                                        onToggleFloatingHeader = viewModel::setFloatingHeader
+                                    )
+                                    is SubRoute.AppDetail -> {
+                                        val app = state.managedApps.firstOrNull { it.packageName == target.packageName }
+                                        if (app == null) {
+                                            LaunchedEffect(Unit) { subRoute = SubRoute.None }
+                                        } else {
+                                            AppDetailScreen(
+                                                app = app,
+                                                icon = state.appIcons[app.packageName],
+                                                switchProgress = state.switchProgress,
+                                                verifiedPulseKey = state.verifiedPulseKey,
+                                                canMutate = state.probeGate.canMutateAccounts,
+                                                sharedTransitionScope = this@SharedTransitionLayout,
+                                                animatedContentScope = this@AnimatedContent,
+                                                onBack = { subRoute = SubRoute.None },
+                                                onAddAccount = { createForApp = app },
+                                                onSwitchAccount = { slot -> viewModel.switchAccount(app.packageName, slot.id) },
+                                                onAccountActions = { slot -> actionsTarget = app to slot },
+                                                onOpenAdvancedControls = {
+                                                    viewModel.loadPrivacyForApp(app)
+                                                    privacyTarget = app
+                                                },
+                                                onRemoveApp = { removeAppTarget = app }
+                                            )
+                                        }
+                                    }
+                                    SubRoute.Trash -> TrashScreen(
+                                        items = state.trashItems,
+                                        totalBytes = state.trashTotalBytes,
+                                        onBack = { subRoute = SubRoute.Settings },
+                                        onRestore = viewModel::restoreTrashItem,
+                                        onDeleteForever = viewModel::deleteTrashForever,
+                                        onEmptyTrash = viewModel::emptyTrash
+                                    )
+                                    SubRoute.Backups -> BackupsScreen(
+                                        canMutate = state.probeGate.canMutateAccounts,
+                                        probeBlockReason = state.probeGate.blockReason(),
+                                        onBack = { subRoute = SubRoute.Settings },
+                                        onOpenProbe = {
+                                            probeReturnRoute = SubRoute.Backups
+                                            subRoute = SubRoute.Probe
+                                        },
+                                        onImportBackup = { restoreLauncher.launch(arrayOf("*/*")) }
+                                    )
+                                    SubRoute.Diagnostics -> DiagnosticsScreen(
+                                        rootGranted = state.rootGranted,
+                                        rootProvider = state.rootProvider,
+                                        probeGate = state.probeGate,
+                                        lastSwitchDurationMs = state.preferences.lastSwitchDurationMs,
+                                        logs = state.diagnosticLogs,
+                                        onBack = { subRoute = SubRoute.Settings },
+                                        onOpenProbe = {
+                                            probeReturnRoute = SubRoute.Diagnostics
+                                            subRoute = SubRoute.Probe
+                                        },
+                                        onRunRecovery = viewModel::runManualRecovery,
+                                        onClearLogs = viewModel::clearLogs
+                                    )
+                                    SubRoute.Probe -> ProbeScreen(
+                                        isProbing = state.isProbing,
+                                        probeGate = state.probeGate,
+                                        report = state.probeReport,
+                                        rebootState = state.rebootState,
+                                        rebootVerifyReport = state.rebootVerifyReport,
+                                        onBack = { subRoute = probeReturnRoute },
+                                        onRunProbe = viewModel::runCompatibilityProbe,
+                                        onPrepareReboot = viewModel::prepareRebootProbe,
+                                        onVerifyReboot = viewModel::verifyRebootProbe,
+                                        onCleanupReboot = viewModel::cleanupRebootProbe,
+                                        onCopiedReport = {
+                                            uiScope.launch { snackbarHostState.showSnackbar("Report copied") }
+                                        }
+                                    )
+                                    SubRoute.Advanced -> AdvancedScreen(
+                                        managedApps = state.managedApps,
+                                        appIcons = state.appIcons,
+                                        onBack = { subRoute = SubRoute.Settings },
+                                        onStopAllManaged = viewModel::stopAllManagedApps,
+                                        onOpenAppControls = { app ->
+                                            viewModel.loadPrivacyForApp(app)
+                                            privacyTarget = app
+                                        }
+                                    )
+                                    SubRoute.About -> AboutLimitsScreen(onBack = { subRoute = SubRoute.Settings })
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
 
-            // Create Container Sheet
-            uiState.creatingSlotForApp?.let { targetApp ->
-                CreateContainerSheet(
-                    app = targetApp,
-                    icon = viewModel.getAppIcon(targetApp.packageName),
-                    defaultIsolateExternal = preferences.isolateExternalByDefault,
-                    onDismiss = viewModel::dismissCreateSlotSheet,
-                    onCreate = { slotName, cloneActive, includeExternal, switchNow ->
-                        viewModel.createSlot(
-                            app = targetApp,
-                            slotName = slotName,
-                            cloneActiveData = cloneActive,
-                            includeExternal = includeExternal,
-                            switchImmediately = switchNow
+    // ---- Sheets & Dialogs ----
+
+    createForApp?.let { app ->
+        CreateAccountSheet(
+            appLabel = app.label,
+            externalIsolationAvailable = state.probeGate.canIsolateExternal,
+            defaultIncludeExternal = app.includeExternalByDefault,
+            onDismiss = { createForApp = null },
+            onCreate = { name, color, ext ->
+                createForApp = null
+                viewModel.createFreshAccount(app.packageName, name, color, ext)
+            }
+        )
+    }
+
+    actionsTarget?.let { (app, slot) ->
+        AccountActionsSheet(
+            appLabel = app.label,
+            slot = slot,
+            isActive = slot.id == app.activeSlotId,
+            canMutate = state.probeGate.canMutateAccounts,
+            onDismiss = { actionsTarget = null },
+            onUpdateAppearance = { name, color ->
+                viewModel.updateAccountAppearance(app.packageName, slot.id, name, color)
+            },
+            onDuplicate = { duplicateTarget = app to slot },
+            onExportBackup = {
+                pendingExportTarget = app to slot
+                val safeLabel = "${app.label}_${slot.name}".replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                exportLauncher.launch("${safeLabel}.tsbk")
+            },
+            onAddShortcut = {
+                ShortcutHelper.pinAccountShortcut(view.context, app.packageName, app.label, slot)
+            },
+            onReset = { resetTarget = app to slot },
+            onDelete = { deleteTarget = app to slot }
+        )
+    }
+
+    duplicateTarget?.let { (app, slot) ->
+        CreateAccountSheet(
+            appLabel = "Copy of ${slot.name}",
+            externalIsolationAvailable = state.probeGate.canIsolateExternal,
+            defaultIncludeExternal = slot.includeExternal,
+            onDismiss = { duplicateTarget = null },
+            onCreate = { name, color, ext ->
+                duplicateTarget = null
+                viewModel.duplicateAccount(app.packageName, slot.id, name, color, ext)
+            }
+        )
+    }
+
+    resetTarget?.let { (app, slot) ->
+        ConfirmSheet(
+            title = "Reset ${slot.name}?",
+            body = "Moves ${slot.name}'s app data to Trash for 7 days and creates a fresh empty folder. Shared keystore keys are preserved.",
+            confirmLabel = "Reset account",
+            destructive = true,
+            onDismiss = { resetTarget = null },
+            onConfirm = { viewModel.resetAccount(app.packageName, slot.id) }
+        )
+    }
+
+    deleteTarget?.let { (app, slot) ->
+        ConfirmSheet(
+            title = "Move ${slot.name} to Trash?",
+            body = "You can undo this from Trash for the next 7 days.",
+            confirmLabel = "Move to Trash",
+            destructive = true,
+            onDismiss = { deleteTarget = null },
+            onConfirm = { viewModel.deleteParkedAccount(app.packageName, slot.id) }
+        )
+    }
+
+    removeAppTarget?.let { app ->
+        RemoveAppSheet(
+            app = app,
+            onDismiss = { removeAppTarget = null },
+            onConfirmRemove = { keepId ->
+                removeAppTarget = null
+                viewModel.removeAppKeepAccount(app.packageName, keepId) {
+                    subRoute = SubRoute.None
+                }
+            }
+        )
+    }
+
+    privacyTarget?.let { app ->
+        val privacy = state.privacyMap[app.packageName] ?: com.example.viewmodel.AppPrivacyUi(app.packageName, isNetBlocked = app.isNetBlocked)
+        AppPrivacySheet(
+            app = app,
+            privacy = privacy,
+            onDismiss = { privacyTarget = null },
+            onToggleFreeze = { viewModel.toggleFreeze(app) },
+            onForceStop = { viewModel.forceStopApp(app.packageName) },
+            onClearCache = { viewModel.clearAppCache(app.packageName) },
+            onToggleNetwork = { blocked -> viewModel.toggleNetworkBlock(app, blocked) },
+            onSetAppOp = { op, restricted -> viewModel.setAppOp(app.packageName, op, restricted) }
+        )
+    }
+
+    if (showMigrationSheet) {
+        MigrationSheet(
+            state = state.migrationState,
+            canMutate = state.probeGate.canMutateAccounts,
+            onDismiss = { showMigrationSheet = false },
+            onStartMigration = viewModel::runManualMigration
+        )
+    }
+
+    if (pendingExportUri != null && pendingExportTarget != null) {
+        val (app, slot) = pendingExportTarget!!
+        val uri = pendingExportUri!!
+        PasswordSheet(
+            title = "Encrypt backup",
+            description = "Protect ${app.label} · ${slot.name}. This password cannot be recovered if lost.",
+            actionLabel = "Export backup",
+            requireConfirm = true,
+            onDismiss = { pendingExportUri = null; pendingExportTarget = null },
+            onSubmit = { chars ->
+                pendingExportUri = null
+                pendingExportTarget = null
+                viewModel.exportEncryptedBackup(app.packageName, slot.id, chars, uri)
+            }
+        )
+    }
+
+    pendingRestoreUri?.let { uri ->
+        PasswordSheet(
+            title = "Restore backup",
+            description = "Enter the backup password. Restored data always goes into a brand-new account.",
+            actionLabel = "Restore",
+            onDismiss = { pendingRestoreUri = null },
+            onSubmit = { chars ->
+                pendingRestoreUri = null
+                viewModel.restoreEncryptedBackup(chars, uri)
+            }
+        )
+    }
+
+    state.activeTaskProgress?.let { progress ->
+        Dialog(onDismissRequest = {}) {
+            Surface(
+                shape = RoundedCornerShape(Radii.xl),
+                color = c.surface,
+                border = BorderStroke(1.dp, c.separator.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(Spacing.lg)) {
+                    Text(progress.label, style = MaterialTheme.typography.titleMedium, color = c.labelPrimary)
+                    Spacer(Modifier.height(Spacing.sm))
+                    val frac = progress.fraction
+                    if (frac != null) {
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth(), color = c.accent)
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            "${(frac * 100).toInt()}% · ${progress.processedFiles}/${progress.totalFiles} files",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.labelSecondary
                         )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = c.accent)
                     }
-                )
-            }
-
-            // Slot Actions Sheet
-            uiState.inspectedSlotPair?.let { (app, slot) ->
-                SlotActionsSheet(
-                    app = app,
-                    slot = slot,
-                    icon = viewModel.getAppIcon(app.packageName),
-                    backups = uiState.backups,
-                    onDismiss = viewModel::dismissSlotInspector,
-                    onOpen = { viewModel.launchApp(app) },
-                    onSwitch = { viewModel.switchToSlot(app, slot) },
-                    onRename = { newName -> viewModel.renameSlot(app, slot, newName) },
-                    onBackup = { viewModel.backupSlot(app, slot) },
-                    onDeleteBackup = viewModel::deleteBackup,
-                    onReset = { viewModel.resetSlot(app, slot) },
-                    onDelete = { viewModel.deleteSlot(app, slot) }
-                )
-            }
-
-            // App Privacy & Controls Sheet
-            uiState.inspectedApp?.let { inspected ->
-                AppPrivacySheet(
-                    app = inspected,
-                    icon = viewModel.getAppIcon(inspected.packageName),
-                    isolation = uiState.inspectedIsolation,
-                    isLoadingIsolation = uiState.isLoadingIsolation,
-                    onDismiss = viewModel::dismissAppPrivacy,
-                    onLaunch = { viewModel.launchApp(inspected) },
-                    onToggleFreeze = { viewModel.toggleFreezeApp(inspected) },
-                    onForceStop = { viewModel.forceStopApp(inspected) },
-                    onClearCache = { viewModel.clearAppCache(inspected) },
-                    onSetNetworkBlocked = { viewModel.setNetworkBlocked(inspected, it) },
-                    onSetNotificationMuted = { viewModel.setNotificationMuted(inspected, it) },
-                    onSetBackgroundRestricted = { viewModel.setBackgroundRestricted(inspected, it) },
-                    onSetClipboardBlocked = { viewModel.setClipboardBlocked(inspected, it) },
-                    onUnenroll = { viewModel.unenrollApp(inspected) }
-                )
+                    if (state.isTaskCancellable) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = viewModel::cancelActiveTask) {
+                                Text("Cancel", color = c.danger)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    errorDialog?.let { err ->
+        ConfirmSheet(
+            title = err.title,
+            body = "${err.detail}\n\n${err.nextStep}",
+            confirmLabel = "Got it",
+            destructive = false,
+            onDismiss = { errorDialog = null },
+            onConfirm = { errorDialog = null }
+        )
     }
 }

@@ -11,15 +11,20 @@ plugins {
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
+  ndkVersion = "29.0.13846066"
 
   defaultConfig {
-    applicationId = "com.example"
-    minSdk = 24
+    applicationId = "com.irexanon.twinspace"
+    minSdk = 26
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -43,7 +48,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -62,6 +68,12 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = true
+  }
+  externalNativeBuild {
+    ndkBuild {
+      path = file("src/main/jni/Android.mk")
+    }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -117,6 +129,10 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.libsu.core)
+  implementation(libs.libsu.service)
+  implementation(libs.libsu.nio)
+  implementation(libs.androidx.biometric)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

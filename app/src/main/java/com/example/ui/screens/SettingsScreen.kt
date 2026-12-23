@@ -1,211 +1,321 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AppThemeMode
+import com.example.data.BackdropStyle
+import com.example.data.SizeCacheStore
 import com.example.data.SpacePreferences
-import com.example.ui.components.ExpressiveSwitch
-import com.example.ui.components.IconBubble
-import com.example.ui.components.SegmentedItemCard
-import com.example.ui.components.TwinnCard
-import com.example.ui.theme.ThemePresets
+import com.example.domain.MigrationState
+import com.example.domain.ProbeGateState
+import com.example.ui.components.ConnectedButtonGroup
+import com.example.ui.components.GroupedCard
+import com.example.ui.components.GroupedRow
+import com.example.ui.components.HairlineDivider
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.Spacing
+import com.example.ui.theme.TwinTheme
+import com.example.ui.theme.TwinThemePresets
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     preferences: SpacePreferences,
+    probeGate: ProbeGateState,
+    trashCount: Int,
+    trashBytes: Long,
+    migrationState: MigrationState,
     onBack: () -> Unit,
+    onSelectTheme: (AppThemeMode) -> Unit,
     onOpenAppearance: () -> Unit,
-    onAutoLaunchChange: (Boolean) -> Unit,
-    onIsolateExternalChange: (Boolean) -> Unit,
-    onShowSystemAppsChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    onToggleBiometric: (Boolean) -> Unit,
+    onToggleAutoLaunch: (Boolean) -> Unit,
+    onToggleIsolateExt: (Boolean) -> Unit,
+    onOpenBackups: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenMigration: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenAdvanced: () -> Unit,
+    onOpenAbout: () -> Unit
 ) {
-    val activePreset = ThemePresets.byId(preferences.themePresetId)
+    BackHandler(onBack = onBack)
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    val currentTheme = AppThemeMode.fromKey(preferences.themeMode)
+    val presetName = if (preferences.dynamicColor) {
+        "Material You"
+    } else {
+        TwinThemePresets.byId(preferences.themePresetId).name
+    }
+    val backdropName = BackdropStyle.fromKey(preferences.backdropStyle).label
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = Color.Transparent,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
-                ),
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("settings_back_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = Spacing.md,
+            end = Spacing.md,
+            top = Spacing.xs,
+            bottom = Spacing.xxl
+        ),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md)
+    ) {
+        item(key = "title") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = c.surface.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
                     }
                 }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item(key = "appearance_shortcut") {
-                TwinnCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenAppearance)
-                            .padding(16.dp)
-                            .testTag("settings_appearance_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        IconBubble(icon = Icons.Rounded.Palette)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(text = "Appearance", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "${activePreset.name} · Animated canvas & translucent cards",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            item(key = "container_defaults") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.settings_container_defaults),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 6.dp)
+                        text = stringResource(R.string.nav_settings),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = c.labelPrimary
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        SettingsSwitchSegment(
-                            index = 0,
-                            count = 3,
-                            title = stringResource(R.string.settings_auto_launch),
-                            subtitle = stringResource(R.string.settings_auto_launch_desc),
-                            checked = preferences.autoLaunchOnSwitch,
-                            onCheckedChange = onAutoLaunchChange,
-                            tag = "setting_auto_launch"
-                        )
-                        SettingsSwitchSegment(
-                            index = 1,
-                            count = 3,
-                            title = stringResource(R.string.settings_isolate_ext),
-                            subtitle = stringResource(R.string.settings_isolate_ext_desc),
-                            checked = preferences.isolateExternalByDefault,
-                            onCheckedChange = onIsolateExternalChange,
-                            tag = "setting_isolate_ext"
-                        )
-                        SettingsSwitchSegment(
-                            index = 2,
-                            count = 3,
-                            title = stringResource(R.string.settings_show_system),
-                            subtitle = stringResource(R.string.settings_show_system_desc),
-                            checked = preferences.showSystemApps,
-                            onCheckedChange = onShowSystemAppsChange,
-                            tag = "setting_show_system"
+                    Text(
+                        text = "Personalize look, security, and vault tools",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.labelSecondary
+                    )
+                }
+            }
+        }
+
+        item(key = "appearance") {
+            Column {
+                SectionHeader(stringResource(R.string.settings_appearance))
+                GroupedCard {
+                    GroupedRow(
+                        title = "Theme, Colors & Backgrounds",
+                        subtitle = "$presetName · $backdropName backdrop",
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(visuals.headerBrush),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Palette, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        },
+                        showChevron = true,
+                        onClick = onOpenAppearance,
+                        testTag = "settings_appearance_row"
+                    )
+                    HairlineDivider(startIndent = Spacing.md)
+                    Box(modifier = Modifier.padding(Spacing.sm)) {
+                        ConnectedButtonGroup(
+                            options = AppThemeMode.entries,
+                            selected = currentTheme,
+                            labelOf = { it.label },
+                            onSelect = onSelectTheme,
+                            testTagPrefix = "theme_chip"
                         )
                     }
                 }
             }
+        }
 
-            item(key = "about") {
-                TwinnCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        IconBubble(icon = Icons.Rounded.Info)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_about),
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_about_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+        item(key = "security") {
+            Column {
+                SectionHeader(stringResource(R.string.settings_security))
+                GroupedCard {
+                    GroupedRow(
+                        title = stringResource(R.string.settings_biometric_lock),
+                        subtitle = stringResource(R.string.settings_biometric_lock_desc),
+                        trailing = {
+                            Switch(
+                                checked = preferences.biometricLockEnabled,
+                                onCheckedChange = onToggleBiometric,
+                                modifier = Modifier.testTag("toggle_biometric_lock")
                             )
                         }
+                    )
+                    HairlineDivider()
+                    GroupedRow(
+                        title = stringResource(R.string.settings_auto_launch),
+                        trailing = {
+                            Switch(
+                                checked = preferences.autoLaunchOnSwitch,
+                                onCheckedChange = onToggleAutoLaunch
+                            )
+                        }
+                    )
+                    HairlineDivider()
+                    GroupedRow(
+                        title = stringResource(R.string.settings_isolate_ext),
+                        subtitle = if (probeGate.canIsolateExternal) {
+                            "Also swap external app files by default"
+                        } else {
+                            "Unavailable: external check did not pass"
+                        },
+                        trailing = {
+                            Switch(
+                                checked = preferences.isolateExternalByDefault && probeGate.canIsolateExternal,
+                                enabled = probeGate.canIsolateExternal,
+                                onCheckedChange = onToggleIsolateExt
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        item(key = "data") {
+            Column {
+                SectionHeader("Data")
+                GroupedCard {
+                    GroupedRow(
+                        title = stringResource(R.string.settings_backups),
+                        subtitle = "Password-encrypted export & restore",
+                        leading = { SettingsIconBadge(Icons.Rounded.Backup, c.accent, c.accentContainer) },
+                        showChevron = true,
+                        onClick = onOpenBackups,
+                        testTag = "settings_backups_row"
+                    )
+                    HairlineDivider(startIndent = 64.dp)
+                    val trashSubtitle = if (trashCount == 0) {
+                        "Empty"
+                    } else {
+                        "$trashCount item${if (trashCount == 1) "" else "s"} · ${SizeCacheStore.formatBytes(trashBytes)}"
+                    }
+                    GroupedRow(
+                        title = stringResource(R.string.settings_trash),
+                        subtitle = trashSubtitle,
+                        leading = { SettingsIconBadge(Icons.Rounded.DeleteOutline, c.secondary, c.secondaryContainer) },
+                        showChevron = true,
+                        onClick = onOpenTrash,
+                        testTag = "settings_trash_row"
+                    )
+                    if (migrationState.legacyVaultPresent) {
+                        HairlineDivider(startIndent = 64.dp)
+                        GroupedRow(
+                            title = "Old vault migration",
+                            subtitle = if (migrationState.completed) "Verified (old copy kept)" else "Manual copy & verify available",
+                            leading = { SettingsIconBadge(Icons.Rounded.MoveToInbox, c.warning, c.warningContainer) },
+                            showChevron = true,
+                            onClick = onOpenMigration,
+                            testTag = "settings_migration_row"
+                        )
                     }
                 }
             }
+        }
+
+        item(key = "system") {
+            Column {
+                SectionHeader("System")
+                GroupedCard {
+                    val diagSub = when {
+                        probeGate.canMutateAccounts -> "Check passed · Last switch ${preferences.lastSwitchDurationMs} ms"
+                        else -> "Compatibility check required"
+                    }
+                    GroupedRow(
+                        title = stringResource(R.string.settings_diagnostics),
+                        subtitle = diagSub,
+                        leading = {
+                            SettingsIconBadge(
+                                icon = Icons.Rounded.Speed,
+                                fg = if (probeGate.canMutateAccounts) c.success else c.warning,
+                                bg = if (probeGate.canMutateAccounts) c.successContainer else c.warningContainer
+                            )
+                        },
+                        showChevron = true,
+                        onClick = onOpenDiagnostics,
+                        testTag = "settings_diagnostics_row"
+                    )
+                    HairlineDivider(startIndent = 64.dp)
+                    GroupedRow(
+                        title = stringResource(R.string.settings_advanced),
+                        subtitle = "Firewall, notifications, background limits, freeze",
+                        leading = { SettingsIconBadge(Icons.Rounded.Build, c.accent, c.accentContainer) },
+                        showChevron = true,
+                        onClick = onOpenAdvanced,
+                        testTag = "settings_advanced_row"
+                    )
+                    HairlineDivider(startIndent = 64.dp)
+                    GroupedRow(
+                        title = stringResource(R.string.settings_about),
+                        subtitle = "Honest limits and version info",
+                        leading = { SettingsIconBadge(Icons.Rounded.Info, c.labelSecondary, c.surfaceSecondary) },
+                        showChevron = true,
+                        onClick = onOpenAbout,
+                        testTag = "settings_about_row"
+                    )
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "TwinSpace 1.0 · com.irexanon.twinspace",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.labelTertiary,
+                modifier = Modifier.padding(horizontal = Spacing.sm)
+            )
+            Spacer(Modifier.height(Spacing.sm))
         }
     }
 }
 
 @Composable
-private fun SettingsSwitchSegment(
-    index: Int,
-    count: Int,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    tag: String
-) {
-    SegmentedItemCard(index = index, count = count) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .testTag(tag),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            ExpressiveSwitch(checked = checked, onCheckedChange = null)
-        }
+private fun SettingsIconBadge(icon: ImageVector, fg: Color, bg: Color) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
     }
 }

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,211 +10,251 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.root.InstalledHostApp
-import com.example.root.ManagedApp
-import com.example.ui.components.AppIconBadge
-import com.example.ui.components.OneLine
-import com.example.ui.components.SegmentedItemCard
-import com.example.ui.components.TightButtonPadding
-import com.example.viewmodel.TwinSpaceUiState
+import com.example.domain.InstalledAppSummary
+import com.example.ui.components.AppIconView
+import com.example.ui.components.BannerTone
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.GroupedCard
+import com.example.ui.components.GroupedRow
+import com.example.ui.components.HairlineDivider
+import com.example.ui.components.StatusBanner
+import com.example.ui.theme.Radii
+import com.example.ui.theme.Spacing
+import com.example.ui.theme.TwinTheme
 
 @Composable
 fun AddAppScreen(
-    uiState: TwinSpaceUiState,
+    installedApps: List<InstalledAppSummary>,
+    appIcons: Map<String, Bitmap>,
     showSystemApps: Boolean,
-    bottomBarInset: PaddingValues,
-    getAppIcon: (String) -> Drawable?,
-    onQueryChange: (String) -> Unit,
-    onToggleShowSystem: (Boolean) -> Unit,
-    onEnrollApp: (InstalledHostApp) -> Unit,
-    onAddSlotForManaged: (ManagedApp) -> Unit,
-    modifier: Modifier = Modifier
+    canMutate: Boolean,
+    probeBlockReason: String?,
+    onBack: () -> Unit,
+    onToggleSystemApps: (Boolean) -> Unit,
+    onRequestIcon: (String) -> Unit,
+    onOpenProbe: () -> Unit,
+    onAddApp: (InstalledAppSummary) -> Unit
 ) {
-    val managedByPkg = remember(uiState.managedApps) {
-        uiState.managedApps.associateBy { it.packageName }
-    }
-    val filteredApps = remember(uiState.hostApps, uiState.addQuery) {
-        val q = uiState.addQuery.trim().lowercase()
-        if (q.isEmpty()) uiState.hostApps
-        else uiState.hostApps.filter {
+    BackHandler(onBack = onBack)
+    var query by remember { mutableStateOf("") }
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+
+    val filtered = remember(installedApps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) installedApps
+        else installedApps.filter {
             it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
         }
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            bottom = bottomBarInset.calculateBottomPadding() + 96.dp
+            start = Spacing.md,
+            end = Spacing.md,
+            top = Spacing.xs,
+            bottom = Spacing.xxl
         ),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        item(key = "add_header") {
-            Column(
+        item(key = "title") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = c.surface.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("add_app_back")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
+                    }
+                }
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.nav_add_app),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = c.labelPrimary
+                    )
+                    Text(
+                        text = stringResource(R.string.add_explain_line),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.labelSecondary
+                    )
+                }
+            }
+        }
+
+        if (!canMutate && !probeBlockReason.isNullOrBlank()) {
+            item(key = "probe_warn") {
+                StatusBanner(
+                    title = stringResource(R.string.banner_probe_blocked_title),
+                    body = probeBlockReason,
+                    tone = BannerTone.WARNING,
+                    actionLabel = stringResource(R.string.banner_probe_action),
+                    onAction = onOpenProbe
+                )
+            }
+        }
+
+        item(key = "search") {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text(stringResource(R.string.add_search_hint)) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = c.accent) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.cd_clear_search))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(Radii.pill),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
+                    unfocusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 1f),
+                    focusedBorderColor = c.accent,
+                    unfocusedBorderColor = c.separator.copy(alpha = 0.55f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(top = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.nav_add),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = "Containerize any installed app on User 0 — your existing login stays untouched as Main.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                OutlinedTextField(
-                    value = uiState.addQuery,
-                    onValueChange = onQueryChange,
-                    placeholder = { Text(stringResource(R.string.add_search_hint)) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = if (uiState.addQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { onQueryChange("") }) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.cd_clear_search)
-                                )
-                            }
-                        }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("add_app_search_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    FilterChip(
-                        selected = showSystemApps,
-                        onClick = { onToggleShowSystem(!showSystemApps) },
-                        label = { Text(stringResource(R.string.add_show_system)) },
-                        modifier = Modifier.testTag("toggle_system_apps_chip")
-                    )
-                    Text(
-                        text = "${filteredApps.size} apps",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        itemsIndexed(
-            items = filteredApps,
-            key = { _, app -> app.packageName }
-        ) { index, hostApp ->
-            val existing = managedByPkg[hostApp.packageName]
-            HostAppPickerRow(
-                index = index,
-                count = filteredApps.size,
-                app = hostApp,
-                icon = getAppIcon(hostApp.packageName),
-                isRootGranted = uiState.environment.isRootGranted,
-                onAction = {
-                    if (existing != null) onAddSlotForManaged(existing)
-                    else onEnrollApp(hostApp)
-                }
+                    .testTag("add_app_search")
             )
         }
-    }
-}
 
-@Composable
-private fun HostAppPickerRow(
-    index: Int,
-    count: Int,
-    app: InstalledHostApp,
-    icon: Drawable?,
-    isRootGranted: Boolean,
-    onAction: () -> Unit
-) {
-    SegmentedItemCard(index = index, count = count) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp)
-                .testTag("host_app_row_${app.packageName}"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            AppIconBadge(drawable = icon, label = app.label, size = 44.dp)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            FilledTonalButton(
-                onClick = onAction,
-                enabled = isRootGranted,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = TightButtonPadding,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("enroll_button_${app.packageName}")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                OneLine(if (app.existingSlotCount > 0) "${app.existingSlotCount} · Slot" else "Add")
+        item(key = "sys_toggle") {
+            GroupedCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.add_show_system),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = c.labelPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = showSystemApps,
+                        onCheckedChange = onToggleSystemApps,
+                        modifier = Modifier.testTag("toggle_system_apps")
+                    )
+                }
             }
         }
+
+        if (filtered.isEmpty()) {
+            item(key = "empty") {
+                EmptyStateView(
+                    icon = Icons.Rounded.Search,
+                    title = "No matching apps",
+                    body = "Try another name or turn on system apps."
+                )
+            }
+        } else {
+            item(key = "list_card") {
+                GroupedCard {
+                    filtered.forEachIndexed { idx, app ->
+                        LaunchedEffect(app.packageName) { onRequestIcon(app.packageName) }
+                        if (idx > 0) HairlineDivider(startIndent = 68.dp)
+                        val alreadyAdded = app.managedAccountCount > 0
+                        GroupedRow(
+                            title = app.label,
+                            subtitle = if (alreadyAdded) {
+                                "Added · ${app.managedAccountCount} account${if (app.managedAccountCount == 1) "" else "s"}"
+                            } else app.packageName,
+                            leading = {
+                                AppIconView(bitmap = appIcons[app.packageName], label = app.label, size = 40.dp)
+                            },
+                            trailing = {
+                                if (alreadyAdded) {
+                                    Surface(
+                                        shape = RoundedCornerShape(Radii.pill),
+                                        color = c.successContainer,
+                                        border = BorderStroke(1.dp, c.success.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = c.success, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Added", style = MaterialTheme.typography.labelSmall, color = c.success)
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(Radii.pill),
+                                        color = if (canMutate) c.accentContainer else c.surfaceSecondary
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Add,
+                                                null,
+                                                tint = if (canMutate) c.onAccentContainer else c.labelTertiary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                "Add",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (canMutate) c.onAccentContainer else c.labelTertiary
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onClick = if (!alreadyAdded && canMutate) ({ onAddApp(app) }) else null,
+                            testTag = "add_row_${app.packageName}"
+                        )
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(Spacing.sm)) }
     }
 }

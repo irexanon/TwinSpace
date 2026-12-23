@@ -1,0 +1,205 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.AccountSlot
+import com.example.domain.ManagedAppRecord
+import com.example.ui.components.AppIconView
+import com.example.ui.components.GroupedCard
+import com.example.ui.components.GroupedRow
+import com.example.ui.components.HairlineDivider
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.Spacing
+import com.example.ui.theme.TwinTheme
+import com.example.viewmodel.SwitchProgressUi
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun AppDetailScreen(
+    app: ManagedAppRecord,
+    icon: Bitmap?,
+    switchProgress: SwitchProgressUi?,
+    verifiedPulseKey: String?,
+    canMutate: Boolean,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedContentScope: AnimatedContentScope?,
+    onBack: () -> Unit,
+    onAddAccount: () -> Unit,
+    onSwitchAccount: (AccountSlot) -> Unit,
+    onAccountActions: (AccountSlot) -> Unit,
+    onOpenAdvancedControls: () -> Unit,
+    onRemoveApp: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val c = TwinTheme.colors
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = Spacing.xxl),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md)
+    ) {
+        item(key = "topbar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = c.surface.copy(alpha = 0.82f),
+                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = c.accent
+                        )
+                    }
+                }
+                Spacer(Modifier.width(Spacing.sm))
+                val iconMod = if (sharedTransitionScope != null && animatedContentScope != null) {
+                    with(sharedTransitionScope) {
+                        Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = "icon_${app.packageName}"),
+                            animatedVisibilityScope = animatedContentScope
+                        )
+                    }
+                } else Modifier
+                AppIconView(bitmap = icon, label = app.label, size = 44.dp, modifier = iconMod)
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.label,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = c.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${app.slots.size} account${if (app.slots.size == 1) "" else "s"} · Original install",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.labelSecondary
+                    )
+                }
+            }
+        }
+
+        item(key = "accounts") {
+            Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
+                SectionHeader("Accounts")
+                GroupedCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        app.slots.forEach { slot ->
+                            val isActive = slot.id == app.activeSlotId
+                            val isSwitching = switchProgress != null &&
+                                switchProgress.packageName == app.packageName &&
+                                switchProgress.targetSlotId == slot.id
+                            AccountSlotRow(
+                                slot = slot,
+                                isActive = isActive,
+                                isSwitching = isSwitching,
+                                switchStageLabel = if (isSwitching) switchProgress.stage.label else null,
+                                showVerifiedPulse = verifiedPulseKey == "${app.packageName}::${slot.id}" && isActive,
+                                onTap = { onSwitchAccount(slot) },
+                                onMore = { onAccountActions(slot) },
+                                testTag = "detail_account_${slot.id}"
+                            )
+                        }
+                    }
+                    HairlineDivider(startIndent = Spacing.md)
+                    GroupedRow(
+                        title = stringResource(R.string.accounts_add_slot),
+                        titleColor = if (canMutate) c.accent else c.labelTertiary,
+                        leading = {
+                            Icon(
+                                Icons.Rounded.Add,
+                                null,
+                                tint = if (canMutate) c.accent else c.labelTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        onClick = if (canMutate) onAddAccount else null,
+                        testTag = "detail_add_account"
+                    )
+                }
+            }
+        }
+
+        item(key = "controls") {
+            Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
+                SectionHeader("App tools")
+                GroupedCard {
+                    GroupedRow(
+                        title = "Privacy & freeze controls",
+                        subtitle = "Firewall, mute alerts, background limits, force stop",
+                        leading = { Icon(Icons.Rounded.Tune, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                        showChevron = true,
+                        onClick = onOpenAdvancedControls
+                    )
+                    HairlineDivider(startIndent = 54.dp)
+                    GroupedRow(
+                        title = stringResource(R.string.action_remove_app),
+                        subtitle = "Choose which account stays active; others go to Trash",
+                        titleColor = c.danger,
+                        leading = { Icon(Icons.Rounded.DeleteSweep, null, tint = c.danger, modifier = Modifier.size(22.dp)) },
+                        onClick = if (canMutate) onRemoveApp else null,
+                        testTag = "detail_remove_app"
+                    )
+                }
+            }
+        }
+
+        item(key = "footer") {
+            Text(
+                text = "Package: ${app.packageName}" +
+                    (if (app.versionName.isNotBlank()) " · v${app.versionName}" else "") +
+                    "\nOnly one account runs at a time. Parked accounts receive no notifications.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.labelTertiary,
+                modifier = Modifier.padding(horizontal = Spacing.xl)
+            )
+            Spacer(Modifier.height(Spacing.md))
+        }
+    }
+}

@@ -2,46 +2,36 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Obsidian & Phosphor Emerald — Dark Console Palette
-val ObsidianVoid = Color(0xFF0A0E12)
-val ObsidianSurface = Color(0xFF11171D)
-val ObsidianCard = Color(0xFF172029)
-val ObsidianElevated = Color(0xFF1F2B36)
-val ObsidianOutline = Color(0xFF2B3947)
-val ObsidianOutlineSubtle = Color(0xFF1F2A35)
+// Light palette — calm, neutral grouped surfaces
+val LightBackground = Color(0xFFF2F2F7)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceSecondary = Color(0xFFE9E9EE)
+val LightSeparator = Color(0xFFC6C6C8)
+val LightLabelPrimary = Color(0xFF000000)
+val LightLabelSecondary = Color(0xFF5A5A5E) // WCAG AA on white & #F2F2F7
+val LightLabelTertiary = Color(0xFF717176)
+val LightAccent = Color(0xFF007AFF)
+val LightAccentContainer = Color(0xFFE5F1FF)
+val LightSuccess = Color(0xFF1E7E34)
+val LightSuccessContainer = Color(0xFFE8F6EC)
+val LightWarning = Color(0xFF9C4700)
+val LightWarningContainer = Color(0xFFFFF2E2)
+val LightDanger = Color(0xFFC61A10)
+val LightDangerContainer = Color(0xFFFFEBEB)
 
-val PhosphorEmerald = Color(0xFF10B981)
-val PhosphorEmeraldBright = Color(0xFF34D399)
-val PhosphorEmeraldDim = Color(0xFF064E3B)
-val PhosphorEmeraldSurface = Color(0xFF0D2B24)
-
-val CyberCyan = Color(0xFF22D3EE)
-val CyberCyanContainer = Color(0xFF0E2D36)
-
-val WarningAmber = Color(0xFFF59E0B)
-val WarningAmberContainer = Color(0xFF33250A)
-
-val DangerCrimson = Color(0xFFF43F5E)
-val DangerCrimsonContainer = Color(0xFF3A101B)
-
-val InkPrimaryDark = Color(0xFFF1F5F9)
-val InkSecondaryDark = Color(0xFF94A3B8)
-
-// Clean Mineral Light Palette
-val MineralLightBg = Color(0xFFF3F6F5)
-val MineralLightSurface = Color(0xFFFFFFFF)
-val MineralLightCard = Color(0xFFEAF0EE)
-val MineralLightElevated = Color(0xFFE0E8E5)
-val MineralOutline = Color(0xFFC5D2CE)
-
-val EmeraldDeep = Color(0xFF047857)
-val EmeraldSoftContainer = Color(0xFFD1FAE5)
-val CyanDeep = Color(0xFF0E7490)
-val CyanSoftContainer = Color(0xFFCFFAFE)
-val AmberDeep = Color(0xFFB45309)
-val AmberSoftContainer = Color(0xFFFEF3C7)
-val CrimsonDeep = Color(0xFFBE123C)
-val CrimsonSoftContainer = Color(0xFFFFE4E6)
-
-val InkPrimaryLight = Color(0xFF0F172A)
-val InkSecondaryLight = Color(0xFF475569)
+// Dark palette — true OLED black base, elevated charcoal grouped cards
+val DarkBackground = Color(0xFF000000)
+val DarkSurface = Color(0xFF1C1C1E)
+val DarkSurfaceSecondary = Color(0xFF2C2C2E)
+val DarkSeparator = Color(0xFF38383A)
+val DarkLabelPrimary = Color(0xFFFFFFFF)
+val DarkLabelSecondary = Color(0xFFA1A1A6) // WCAG AA on #1C1C1E & #000000
+val DarkLabelTertiary = Color(0xFF8E8E93)
+val DarkAccent = Color(0xFF0A84FF)
+val DarkAccentContainer = Color(0xFF0C2A4D)
+val DarkSuccess = Color(0xFF30D158)
+val DarkSuccessContainer = Color(0xFF112D19)
+val DarkWarning = Color(0xFFFF9F0A)
+val DarkWarningContainer = Color(0xFF36250B)
+val DarkDanger = Color(0xFFFF453A)
+val DarkDangerContainer = Color(0xFF3A1412)

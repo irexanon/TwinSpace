@@ -1,0 +1,266 @@
+package com.example.domain
+
+import java.util.UUID
+
+/**
+ * 7-day Trash manager backed by atomic `RENAME_NOREPLACE` moves.
+ * Nothing is permanently deleted except explicit user Trash actions or expired items
+ * strictly validated inside `<vault>/trash/`.
+ */
+class TrashManager(
+    private val fs: FileSystem,
+    private val paths: VaultPaths
+) {
+    companion object {
+        const val RETENTION_MS: Long = 7L * 24L * 60L * 60L * 1000L
+    }
+
+    fun newTrashId(nowMs: Long = System.currentTimeMillis()): String {
+        val suffix = UUID.randomUUID().toString().replace("-", "").lowercase().take(8)
+        return "trash_${nowMs}_$suffix"
+    }
+
+    fun moveDirToTrash(
+        srcPath: String,
+        trashScope: String, // "ce", "de", "ext"
+        trashId: String,
+        subName: String
+    ): Int {
+        val srcSt = fs.lstat(srcPath)
+        if (!srcSt.exists) return FileSystem.ERR_OK
+        if (srcSt.isSymlink) return FileSystem.ERR_ELOOP
+        val root = when (trashScope) {
+            "ce" -> paths.trashDirCe(trashId)
+            "de" -> paths.trashDirDe(trashId)
+            "ext" -> paths.trashDirExt(trashId)
+            else -> return FileSystem.ERR_EINVAL
+        }
+        val mkRc = fs.mkdirsNoFollow(root, 0b111_000_000)
+        if (mkRc != FileSystem.ERR_OK) return mkRc
+        val dst = "$root/$subName"
+        if (fs.lstat(dst).exists) return FileSystem.ERR_EEXIST
+        val rc = fs.renameAt2(srcPath, dst, FileSystem.RENAME_NOREPLACE)
+        if (rc == FileSystem.ERR_OK) {
+            fs.fsyncDir(root)
+            return FileSystem.ERR_OK
+        }
+        if (rc == FileSystem.ERR_ENOSYS || rc == FileSystem.ERR_EINVAL) {
+            // Preflight already checked destination does not exist.
+            val prc = fs.renamePlain(srcPath, dst)
+            if (prc == FileSystem.ERR_OK) fs.fsyncDir(root)
+            return prc
+        }
+        return rc
+    }
+
+    fun writeTrashManifest(item: TrashItem): Int {
+        val dir = paths.trashDirCe(item.trashId)
+        val mkRc = fs.mkdirsNoFollow(dir, 0b111_000_000)
+        if (mkRc != FileSystem.ERR_OK) return mkRc
+        val map = linkedMapOf<String, Any?>(
+            "trashId" to item.trashId,
+            "origin" to item.origin.name,
+            "packageName" to item.packageName,
+            "slotId" to item.slotId,
+            "displayName" to item.displayName,
+            "hasCe" to item.hasCe,
+            "hasDe" to item.hasDe,
+            "hasExt" to item.hasExt,
+            "sizeBytes" to item.sizeBytes,
+            "createdAtMs" to item.createdAtMs,
+            "expiresAtMs" to item.expiresAtMs
+        )
+        return fs.writeFileAtomic(
+            paths.trashManifest(item.trashId),
+            SimpleJson.stringify(map).toByteArray(Charsets.UTF_8),
+            0b110_000_000
+        )
+    }
+
+    fun listItems(): List<TrashItem> {
+        val entries = fs.listDir(paths.trashRootCe()) ?: return emptyList()
+        return entries.mapNotNull { entry ->
+            if (entry.kind != FileSystem.EntryKind.DIR) return@mapNotNull null
+            if (!runCatching { Validators.validateTrashId(entry.name) }.isSuccess) return@mapNotNull null
+            readManifest(entry.name)
+        }.sortedByDescending { it.createdAtMs }
+    }
+
+    fun readManifest(trashId: String): TrashItem? {
+        val safeId = runCatching { Validators.validateTrashId(trashId) }.getOrNull() ?: return null
+        val raw = fs.readFileNoFollow(paths.trashManifest(safeId), maxBytes = 64 * 1024) ?: return null
+        val obj = SimpleJson.parseObject(raw.decodeToString()) ?: return null
+        return runCatching {
+            val ceDir = paths.trashDirCe(safeId)
+            val deDir = paths.trashDirDe(safeId)
+            val extDir = paths.trashDirExt(safeId)
+            val savedSize = obj.optLong("sizeBytes", -1L)
+            val actualSize = if (savedSize >= 0L) savedSize else {
+                TreeOps.computeDirSize(fs, ceDir) +
+                    TreeOps.computeDirSize(fs, deDir) +
+                    TreeOps.computeDirSize(fs, extDir)
+            }
+            TrashItem(
+                trashId = safeId,
+                origin = TrashOrigin.valueOf(obj.optString("origin", TrashOrigin.DELETED_ACCOUNT.name)),
+                packageName = obj.optString("packageName"),
+                slotId = obj.optString("slotId"),
+                displayName = obj.optString("displayName", "Account"),
+                hasCe = obj.optBoolean("hasCe", false),
+                hasDe = obj.optBoolean("hasDe", false),
+                hasExt = obj.optBoolean("hasExt", false),
+                sizeBytes = actualSize,
+                createdAtMs = obj.optLong("createdAtMs", 0L),
+                expiresAtMs = obj.optLong("expiresAtMs", 0L)
+            )
+        }.getOrNull()
+    }
+
+    fun totalTrashSizeBytes(): Long = listItems().sumOf { it.sizeBytes.coerceAtLeast(0L) }
+
+    /**
+     * Permanently removes a single trashed item after strict path validation.
+     */
+    fun deleteForever(trashId: String): Int {
+        val safeId = Validators.validateTrashId(trashId)
+        val ce = paths.trashDirCe(safeId)
+        val de = paths.trashDirDe(safeId)
+        val ext = paths.trashDirExt(safeId)
+        var err = FileSystem.ERR_OK
+        if (fs.lstat(ce).exists) {
+            val rc = TreeOps.purgeTrashOrPart(fs, ce, paths)
+            if (rc != FileSystem.ERR_OK) err = rc
+        }
+        if (fs.lstat(de).exists) {
+            val rc = TreeOps.purgeTrashOrPart(fs, de, paths)
+            if (rc != FileSystem.ERR_OK) err = rc
+        }
+        if (fs.lstat(ext).exists) {
+            val rc = TreeOps.purgeTrashOrPart(fs, ext, paths)
+            if (rc != FileSystem.ERR_OK) err = rc
+        }
+        return err
+    }
+
+    fun purgeExpired(nowMs: Long = System.currentTimeMillis()): Int {
+        var purged = 0
+        for (item in listItems()) {
+            if (nowMs >= item.expiresAtMs) {
+                if (deleteForever(item.trashId) == FileSystem.ERR_OK) purged++
+            }
+        }
+        return purged
+    }
+
+    fun emptyAll(): Int {
+        var purged = 0
+        for (item in listItems()) {
+            if (deleteForever(item.trashId) == FileSystem.ERR_OK) purged++
+        }
+        return purged
+    }
+
+    /**
+     * Restores a deleted parked account (or reset data) from trash back to its original slot
+     * via `RENAME_NOREPLACE`. Refuses to overwrite any existing destination.
+     */
+    fun restoreDeletedSlot(
+        item: TrashItem,
+        metadataStore: MetadataStore
+    ): EngineResult<AccountSlot> {
+        val safePkg = Validators.validatePackageName(item.packageName)
+        val safeSlot = Validators.validateSlotId(item.slotId)
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return EngineResult.Err(
+                title = "App is no longer managed",
+                detail = "Cannot undo because $safePkg was removed from TwinSpace.",
+                nextStep = "Add the app back first if you want to keep using it."
+            )
+
+        val trashCeData = "${paths.trashDirCe(item.trashId)}/data"
+        val trashDeData = "${paths.trashDirDe(item.trashId)}/data"
+        val trashExtData = "${paths.trashDirExt(item.trashId)}/data"
+
+        val dstCe = paths.slotCe(safePkg, safeSlot)
+        val dstDe = paths.slotDe(safePkg, safeSlot)
+        val dstExt = paths.slotExt(safePkg, safeSlot)
+
+        // Preflight: refuse to overwrite existing slot data!
+        if (fs.lstat(trashCeData).exists && fs.lstat(dstCe).exists) {
+            return EngineResult.Err(
+                title = "Destination already exists",
+                detail = "A folder already exists for ${item.displayName}.",
+                nextStep = "TwinSpace never overwrites existing account data."
+            )
+        }
+        if (fs.lstat(trashDeData).exists && fs.lstat(dstDe).exists) {
+            return EngineResult.Err(
+                title = "Destination already exists",
+                detail = "Protected data already exists for ${item.displayName}.",
+                nextStep = "TwinSpace never overwrites existing account data."
+            )
+        }
+
+        if (fs.lstat(trashCeData).exists) {
+            fs.mkdirsNoFollow(paths.slotsDirCe(safePkg))
+            val rc = moveNoReplace(trashCeData, dstCe)
+            if (rc != FileSystem.ERR_OK) {
+                return EngineResult.Err("Restore failed", fs.errnoName(rc), "Data remains safely in Trash.", rc)
+            }
+            fs.fsyncDir(paths.slotsDirCe(safePkg))
+        }
+        if (fs.lstat(trashDeData).exists) {
+            fs.mkdirsNoFollow(paths.slotsDirDe(safePkg))
+            val rc = moveNoReplace(trashDeData, dstDe)
+            if (rc != FileSystem.ERR_OK) {
+                return EngineResult.Err("Restore failed", fs.errnoName(rc), "Data remains safely in Trash.", rc)
+            }
+            fs.fsyncDir(paths.slotsDirDe(safePkg))
+        }
+        if (fs.lstat(trashExtData).exists) {
+            fs.mkdirsNoFollow(paths.slotsDirExt(safePkg))
+            val rc = moveNoReplace(trashExtData, dstExt)
+            if (rc != FileSystem.ERR_OK) {
+                return EngineResult.Err("Restore failed", fs.errnoName(rc), "External data remains safely in Trash.", rc)
+            }
+            fs.fsyncDir(paths.slotsDirExt(safePkg))
+        }
+
+        val now = System.currentTimeMillis()
+        val restoredSlot = meta.slots.firstOrNull { it.id == safeSlot }?.copy(
+            ceInode = fs.lstat(dstCe).toInode(),
+            deInode = fs.lstat(dstDe).toInode(),
+            extInode = fs.lstat(dstExt).toInode(),
+            lastUsedAtMs = now
+        ) ?: AccountSlot(
+            id = safeSlot,
+            name = item.displayName,
+            colorKey = AccountColor.BLUE.key,
+            isActive = false,
+            includeExternal = item.hasExt,
+            ceInode = fs.lstat(dstCe).toInode(),
+            deInode = fs.lstat(dstDe).toInode(),
+            extInode = fs.lstat(dstExt).toInode(),
+            createdAtMs = item.createdAtMs,
+            lastUsedAtMs = now
+        )
+
+        val updatedSlots = if (meta.slots.any { it.id == safeSlot }) {
+            meta.slots.map { if (it.id == safeSlot) restoredSlot else it }
+        } else {
+            meta.slots + restoredSlot
+        }
+        metadataStore.write(meta.copy(slots = updatedSlots))
+        deleteForever(item.trashId)
+        return EngineResult.Ok(restoredSlot)
+    }
+
+    private fun moveNoReplace(src: String, dst: String): Int {
+        if (fs.lstat(dst).exists) return FileSystem.ERR_EEXIST
+        val rc = fs.renameAt2(src, dst, FileSystem.RENAME_NOREPLACE)
+        if (rc == FileSystem.ERR_ENOSYS || rc == FileSystem.ERR_EINVAL) {
+            return fs.renamePlain(src, dst)
+        }
+        return rc
+    }
+}
