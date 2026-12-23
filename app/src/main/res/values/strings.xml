@@ -1,84 +1,103 @@
 <resources>
     <string name="app_name">TwinSpace</string>
-    <string name="app_tagline">Zero-Profile Unlimited Containers</string>
+    <string name="app_tagline">Switch accounts cleanly on one phone</string>
 
-    <!-- Navigation -->
-    <string name="nav_containers">Containers</string>
-    <string name="nav_add">Add App</string>
-    <string name="nav_root">Root</string>
+    <!-- Bottom navigation -->
+    <string name="nav_accounts">Accounts</string>
+    <string name="nav_add_app">Add app</string>
     <string name="nav_settings">Settings</string>
 
-    <!-- Root status -->
-    <string name="root_granted">Root Active</string>
-    <string name="root_denied">No Root Access</string>
-    <string name="root_checking">Probing su…</string>
-    <string name="root_request_action">Grant Root</string>
-    <string name="root_required_banner_title">Root Access Required</string>
-    <string name="root_required_banner_body">Grant root via Magisk, KernelSU, or APatch to create unlimited zero-profile data containers on User 0 with zero Work Profile or system bloat.</string>
+    <!-- Onboarding -->
+    <string name="onboard_welcome_title">Welcome to TwinSpace</string>
+    <string name="onboard_welcome_body">Keep separate logins for the same app using its original install. One account runs at a time.</string>
+    <string name="onboard_root_title">Allow root access</string>
+    <string name="onboard_root_body">TwinSpace needs root access from Magisk, KernelSU, or APatch to move app folders safely.</string>
+    <string name="onboard_root_btn">Grant root access</string>
+    <string name="onboard_probe_title">Check this phone</string>
+    <string name="onboard_probe_body">Before changing any app data, TwinSpace tests empty dummy folders to make sure safe folder moves survive a reboot.</string>
+    <string name="onboard_probe_btn">Run compatibility check</string>
+    <string name="onboard_limits_title">Good to know</string>
+    <string name="onboard_limits_btn">Continue</string>
+    <string name="onboard_done_title">Add your first app</string>
+    <string name="onboard_done_body">Your current login stays untouched and becomes Main. No files are moved when you add an app.</string>
+    <string name="onboard_done_btn">Get started</string>
+    <string name="onboard_skip_for_now">Skip for now</string>
 
-    <!-- Accounts / Containers -->
-    <string name="container_new_slot">Add Account</string>
-    <string name="container_slot_name_label">Account Name</string>
-    <string name="container_slot_name_placeholder">e.g. Business, Alt, Gaming</string>
-    <string name="container_mode_fresh">Fresh Account</string>
-    <string name="container_mode_fresh_desc">Start clean ready for a separate login</string>
-    <string name="container_mode_clone">Duplicate Current</string>
-    <string name="container_mode_clone_desc">Copy your active account data into a new account</string>
-    <string name="container_include_ext">Isolate Android/data media</string>
-    <string name="container_include_ext_desc">Also swap /data/media/0/Android/data for chats, downloads, and game files</string>
+    <!-- Honest limits -->
+    <string name="limit_one_active">Only one account per app runs at a time. Parked accounts do not receive notifications.</string>
+    <string name="limit_device_ids">Device identifiers are shared across accounts, so services may still link or restrict accounts.</string>
+    <string name="limit_keystore">Apps that bind logins to hardware keys may sign out after switching.</string>
+    <string name="limit_account_manager">System-level Google or phone accounts are not swapped.</string>
 
-    <!-- Privacy & App controls -->
-    <string name="action_launch">Open</string>
-    <string name="action_switch">Switch</string>
-    <string name="action_freeze">Freeze App</string>
-    <string name="action_unfreeze">Unfreeze</string>
-    <string name="action_force_stop">Force Stop</string>
-    <string name="action_clear_cache">Clear Cache</string>
-    <string name="isolation_section_title">Kernel &amp; AppOps Privacy</string>
-    <string name="iso_network_block">Block Internet (iptables)</string>
-    <string name="iso_network_block_desc">Drop all outbound traffic for this app UID at kernel level</string>
-    <string name="iso_mute_notif">Mute Notifications</string>
-    <string name="iso_mute_notif_desc">Block alerts via AppOps without freezing the app</string>
-    <string name="iso_restrict_bg">Restrict Background</string>
-    <string name="iso_restrict_bg_desc">Prevent background wakeups and battery drain</string>
-    <string name="iso_block_clipboard">Block Clipboard Read</string>
-    <string name="iso_block_clipboard_desc">Stop app from reading system clipboard text</string>
+    <!-- Warnings / banners -->
+    <string name="banner_legacy_pkg_title">Older TwinSpace build detected</string>
+    <string name="banner_legacy_pkg_body">The old com.example build is still installed. Do not open or switch accounts with both builds at the same time.</string>
+    <string name="banner_probe_blocked_title">Compatibility check required</string>
+    <string name="banner_probe_action">Open check</string>
+    <string name="banner_ext_disabled_title">External files isolation is off</string>
+    <string name="banner_ext_disabled_body">Your device did not pass the external folder check, so only private app data is switched.</string>
+    <string name="banner_migration_title">Old vault found</string>
+    <string name="banner_migration_body">Accounts from an older version were found at /data/adb/twinspace. You can copy and verify them manually.</string>
+    <string name="banner_migration_action">Review migration</string>
 
-    <!-- Add App -->
-    <string name="add_search_hint">Search installed apps…</string>
+    <!-- Accounts -->
+    <string name="accounts_empty_title">No apps yet</string>
+    <string name="accounts_empty_body">Add an app to keep separate accounts ready on this device.</string>
+    <string name="accounts_empty_cta">Add an app</string>
+    <string name="accounts_add_slot">Add account</string>
+    <string name="accounts_active">Active</string>
+    <string name="accounts_switch_open">Switch and open</string>
+    <string name="accounts_switching">Switching…</string>
+
+    <!-- Actions -->
+    <string name="action_rename">Rename</string>
+    <string name="action_color">Color</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_backup">Export encrypted backup</string>
+    <string name="action_shortcut">Add home shortcut</string>
+    <string name="action_reset">Reset account data</string>
+    <string name="action_delete">Move to Trash</string>
+    <string name="action_remove_app">Remove app from TwinSpace</string>
+    <string name="action_undo">Undo</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_create">Create</string>
+    <string name="btn_continue">Continue</string>
+    <string name="btn_close">Close</string>
+
+    <!-- Add app -->
+    <string name="add_search_hint">Search apps</string>
+    <string name="add_explain_line">Your current login stays untouched and becomes Main.</string>
     <string name="add_show_system">Show system apps</string>
 
-    <!-- Root Engine -->
-    <string name="engine_tools_title">Vault Maintenance</string>
-    <string name="engine_console_title">Live Root Audit Log</string>
-    <string name="engine_stop_managed">Stop All Managed Apps</string>
-    <string name="engine_stop_managed_desc">Cleanly force-stop active apps to flush SQLite databases</string>
-    <string name="engine_repair_vault">Verify Vault Permissions</string>
-    <string name="engine_repair_vault_desc">Check /data/adb/twinspace vault directory structure</string>
-    <string name="engine_refresh_vault">Recalculate Vault Sizes</string>
-    <string name="engine_refresh_vault_desc">Scan disk usage across all active and parked containers</string>
-    <string name="engine_console_empty">No root commands executed yet.</string>
-    <string name="engine_console_clear">Clear Log</string>
-    <string name="engine_console_copy">Copy Log</string>
-
     <!-- Settings -->
-    <string name="settings_title">Settings</string>
-    <string name="settings_container_defaults">Container Defaults</string>
-    <string name="settings_auto_launch">Auto-launch after switch</string>
-    <string name="settings_auto_launch_desc">Open the app immediately once the container swap finishes</string>
-    <string name="settings_isolate_ext">Isolate Android/data by default</string>
-    <string name="settings_isolate_ext_desc">Swap external app media/game folders alongside private app data</string>
-    <string name="settings_show_system">Show system apps in Add list</string>
-    <string name="settings_show_system_desc">Include pre-installed system apps when picking apps to containerize</string>
-    <string name="settings_about">About TwinSpace</string>
-    <string name="settings_about_desc">Zero-profile Android container engine powered by root (su). Runs unlimited isolated accounts per app via atomic /data/user/0 swapping — zero Work Profiles, zero Clone Profiles, zero duplicate system apps, and 100% original APK signatures.</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_security">Security</string>
+    <string name="settings_biometric_lock">Lock with fingerprint or screen lock</string>
+    <string name="settings_biometric_lock_desc">Require unlock when opening TwinSpace</string>
+    <string name="settings_auto_launch">Open app after switch</string>
+    <string name="settings_isolate_ext">Include external app files</string>
+    <string name="settings_backups">Encrypted backups</string>
+    <string name="settings_trash">Trash</string>
+    <string name="settings_trash_desc">Deleted and reset accounts stay here for 7 days</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+    <string name="settings_advanced">Advanced</string>
+    <string name="settings_about">About and limits</string>
 
-    <!-- Common -->
-    <string name="btn_cancel">Cancel</string>
-    <string name="btn_create">Create Container</string>
-    <string name="btn_save">Save</string>
-    <string name="btn_delete">Delete</string>
-    <string name="cd_refresh">Refresh vault and status</string>
-    <string name="cd_app_icon">Application icon</string>
-    <string name="cd_clear_search">Clear search query</string>
+    <!-- Probe -->
+    <string name="probe_title">Compatibility check</string>
+    <string name="probe_entry_title">Rename &amp; vault probe</string>
+    <string name="probe_entry_desc">Test safe folder moves and reboot persistence on empty dummy folders</string>
+    <string name="probe_safety_title">Safe dummy-folder check</string>
+    <string name="probe_safety_body">Tests /data/user/0 ↔ /data/misc_ce/0/twinspace, /data/user_de/0 ↔ /data/misc_de/0/twinspace, and /data/media/0/Android/data ↔ /data/media/0/.twinspace using empty dummy folders. Never touches real app data or /data/adb/twinspace.</string>
+    <string name="probe_run_action">Run check</string>
+    <string name="probe_copy_report">Copy report</string>
+    <string name="probe_reboot_title">Reboot persistence check</string>
+    <string name="probe_reboot_body">Tap Prepare to create tiny test files, restart your phone, then tap Verify to confirm they survive reboot unchanged.</string>
+
+    <!-- Accessibility -->
+    <string name="cd_app_icon">App icon</string>
+    <string name="cd_account_options">Account options</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_clear_search">Clear search</string>
 </resources>

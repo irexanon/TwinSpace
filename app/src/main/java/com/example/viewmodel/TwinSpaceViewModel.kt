@@ -1,488 +1,897 @@
 package com.example.viewmodel
 
 import android.app.Application
-import android.graphics.drawable.Drawable
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.LruCache
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppThemeMode
+import com.example.data.SizeCacheStore
 import com.example.data.SpacePreferences
 import com.example.data.SpacePreferencesRepository
-import com.example.root.AppIsolationState
-import com.example.root.CommandLogEntry
-import com.example.root.ContainerEngine
-import com.example.root.ContainerSlot
-import com.example.root.InstalledHostApp
-import com.example.root.ManagedApp
-import com.example.root.RootEnvironment
-import com.example.root.RootShell
-import com.example.root.SlotBackup
+import com.example.data.TwinSpaceEngineProvider
+import com.example.data.VaultEngineBundle
+import com.example.domain.AccountSlot
+import com.example.domain.EngineResult
+import com.example.domain.InstalledAppSummary
+import com.example.domain.ManagedAppRecord
+import com.example.domain.MigrationState
+import com.example.domain.ProbeGateState
+import com.example.domain.SwitchStage
+import com.example.domain.TrashItem
+import com.example.domain.TreeOps
+import com.example.domain.Validators
+import com.example.domain.VaultProgress
+import com.example.root.AdvancedAppTools
+import com.example.root.CompatibilityProbe
+import com.example.root.CompatibilityProbeReport
+import com.example.root.DiagnosticLogEntry
+import com.example.root.RebootPersistenceState
+import com.example.root.RebootVerifyReport
+import com.example.root.RootClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class SwitchProgressUi(
+    val packageName: String,
+    val targetSlotId: String,
+    val stage: SwitchStage
+)
+
+data class AppErrorUi(
+    val title: String,
+    val detail: String,
+    val nextStep: String
+)
+
+sealed class UiEvent {
+    data class Message(val text: String) : UiEvent()
+    data class UndoTrash(val text: String, val item: TrashItem) : UiEvent()
+    data class Error(val error: AppErrorUi) : UiEvent()
+    data object ConfirmHaptic : UiEvent()
+    data object RejectHaptic : UiEvent()
+}
+
+data class AppPrivacyUi(
+    val packageName: String,
+    val isNetBlocked: Boolean = false,
+    val isNotifMuted: Boolean = false,
+    val isBgRestricted: Boolean = false,
+    val isClipboardBlocked: Boolean = false
+)
 
 data class TwinSpaceUiState(
-    val environment: RootEnvironment = RootEnvironment(isChecking = true),
-    val managedApps: List<ManagedApp> = emptyList(),
-    val hostApps: List<InstalledHostApp> = emptyList(),
-    val backups: List<SlotBackup> = emptyList(),
-    val vaultSizeDisplay: String = "—",
-    val isLoading: Boolean = true,
-    val isBusy: Boolean = false,
-    val busyMessage: String? = null,
-    val addQuery: String = "",
-    val creatingSlotForApp: ManagedApp? = null,
-    val inspectedApp: ManagedApp? = null,
-    val inspectedIsolation: AppIsolationState = AppIsolationState(),
-    val isLoadingIsolation: Boolean = false,
-    val inspectedSlotPair: Pair<ManagedApp, ContainerSlot>? = null
-) {
-    val totalContainers: Int get() = managedApps.sumOf { it.slots.size }
-}
+    val isInitializing: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val rootGranted: Boolean = false,
+    val rootProvider: String = "",
+    val legacyComExampleInstalled: Boolean = false,
+    val probeGate: ProbeGateState = ProbeGateState(),
+    val probeReport: CompatibilityProbeReport? = null,
+    val rebootState: RebootPersistenceState? = null,
+    val rebootVerifyReport: RebootVerifyReport? = null,
+    val isProbing: Boolean = false,
+    val recoveryBanner: String? = null,
+    val managedApps: List<ManagedAppRecord> = emptyList(),
+    val installedApps: List<InstalledAppSummary> = emptyList(),
+    val appIcons: Map<String, Bitmap> = emptyMap(),
+    val sizeCache: Map<String, Long> = emptyMap(),
+    val trashItems: List<TrashItem> = emptyList(),
+    val trashTotalBytes: Long = 0L,
+    val migrationState: MigrationState = MigrationState(),
+    val switchProgress: SwitchProgressUi? = null,
+    val verifiedPulseKey: String? = null,
+    val activeTaskProgress: VaultProgress? = null,
+    val isTaskCancellable: Boolean = false,
+    val privacyMap: Map<String, AppPrivacyUi> = emptyMap(),
+    val preferences: SpacePreferences = SpacePreferences(),
+    val diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
+    val lockedByBiometric: Boolean = false,
+    val pendingError: AppErrorUi? = null
+)
 
 class TwinSpaceViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val shell = RootShell()
-    private val engine = ContainerEngine(application.applicationContext, shell)
-    private val prefsRepo = SpacePreferencesRepository(application.applicationContext)
+    private val appContext = application.applicationContext
+    private val pm: PackageManager = appContext.packageManager
+    private val prefsRepo = SpacePreferencesRepository(appContext)
+    private val sizeCacheStore = SizeCacheStore(appContext)
+    private val iconCache = LruCache<String, Bitmap>(120)
 
-    val preferences: StateFlow<SpacePreferences> = prefsRepo.preferencesFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = SpacePreferences()
+    private val _uiState = MutableStateFlow(
+        TwinSpaceUiState(
+            probeGate = CompatibilityProbe.loadProbeGate(appContext),
+            rebootState = CompatibilityProbe.loadRebootState(appContext),
+            legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext),
+            sizeCache = sizeCacheStore.loadAll()
+        )
     )
-
-    val commandLog: StateFlow<List<CommandLogEntry>> = shell.commandLog
-
-    private val _uiState = MutableStateFlow(TwinSpaceUiState())
     val uiState: StateFlow<TwinSpaceUiState> = _uiState.asStateFlow()
 
-    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 12)
-    val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
-    private val iconCache = mutableMapOf<String, Drawable?>()
+    private val taskCancelFlag = AtomicBoolean(false)
 
     init {
-        refreshAll()
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { prefs ->
+                _uiState.update { state ->
+                    val shouldLock = state.isInitializing && prefs.biometricLockEnabled
+                    state.copy(
+                        preferences = prefs,
+                        lockedByBiometric = if (shouldLock) true else state.lockedByBiometric
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            AdvancedAppTools.logs.collect { logs ->
+                _uiState.update { it.copy(diagnosticLogs = logs) }
+            }
+        }
+        bootstrap()
     }
 
-    fun getAppIcon(packageName: String): Drawable? =
-        iconCache.getOrPut(packageName) { engine.loadAppIcon(packageName) }
+    fun unlockBiometric() {
+        _uiState.update { it.copy(lockedByBiometric = false) }
+    }
 
-    fun refreshAll() {
+    fun bootstrap() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val prefs = prefsRepo.preferencesFlow.first()
-            val env = shell.probeEnvironment()
-            val managed = engine.loadManagedApps(env.isRootGranted)
-            val managedCounts = managed.associate { it.packageName to it.slots.size }
-            val hostApps = engine.listHostApps(prefs.showSystemApps, managedCounts)
-            val vaultSize = engine.readVaultTotalSize(env.isRootGranted)
-            val backups = withContext(Dispatchers.IO) { engine.listBackups() }
+            _uiState.update {
+                it.copy(
+                    isInitializing = true,
+                    probeGate = CompatibilityProbe.loadProbeGate(appContext),
+                    rebootState = CompatibilityProbe.loadRebootState(appContext),
+                    legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
+                )
+            }
+            val rootOk = AdvancedAppTools.isRootAvailable()
+            val provider = if (rootOk) RootClient.detectProviderViaLibsu() else ""
+            _uiState.update { it.copy(rootGranted = rootOk, rootProvider = provider) }
 
-            _uiState.update { state ->
-                val refreshedInspected = state.inspectedApp?.let { old ->
-                    managed.firstOrNull { it.packageName == old.packageName }
+            if (rootOk) {
+                val bundle = TwinSpaceEngineProvider.acquire(appContext)
+                if (bundle != null) {
+                    val rec = bundle.switchMachine.recover()
+                    if (rec is EngineResult.Ok && rec.value.didRecover) {
+                        _uiState.update { it.copy(recoveryBanner = rec.value.summary) }
+                        AdvancedAppTools.record("Recovery", true, rec.value.summary)
+                    }
+                    refreshAllInternal(bundle, refreshSizesInBackground = true)
                 }
-                state.copy(
-                    environment = env,
-                    managedApps = managed,
-                    hostApps = hostApps,
-                    backups = backups,
-                    vaultSizeDisplay = vaultSize,
-                    inspectedApp = refreshedInspected,
-                    isLoading = false
+            }
+            loadInstalledAppsInternal()
+            _uiState.update { it.copy(isInitializing = false) }
+        }
+    }
+
+    fun requestRootAccess() {
+        viewModelScope.launch {
+            val res = AdvancedAppTools.requestRoot()
+            if (res.isSuccess) {
+                val provider = res.getOrDefault("Root")
+                _uiState.update { it.copy(rootGranted = true, rootProvider = provider) }
+                _events.emit(UiEvent.ConfirmHaptic)
+                val bundle = TwinSpaceEngineProvider.acquire(appContext)
+                if (bundle != null) {
+                    bundle.switchMachine.recover()
+                    refreshAllInternal(bundle, refreshSizesInBackground = true)
+                }
+                _events.emit(UiEvent.Message("Root access granted"))
+            } else {
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(
+                    UiEvent.Error(
+                        AppErrorUi(
+                            title = "Root access denied",
+                            detail = res.exceptionOrNull()?.message ?: "Allow TwinSpace in your root manager.",
+                            nextStep = "Open Magisk, KernelSU, or APatch and grant root access."
+                        )
+                    )
                 )
             }
         }
     }
 
-    fun updateAddQuery(query: String) {
-        _uiState.update { it.copy(addQuery = query) }
-    }
-
-    /** Enrolls an app into TwinSpace and immediately prompts to create its 2nd container. */
-    fun enrollHostApp(hostApp: InstalledHostApp, openNewSlotSheet: Boolean = true) {
-        if (!requireRoot()) return
-        val extDefault = preferences.value.isolateExternalByDefault
-        runBusy("Adding ${hostApp.label} to TwinSpace…") {
-            val res = engine.enrollApp(hostApp.packageName, extDefault)
-            res.onSuccess { managed ->
-                emitMessage("${hostApp.label} added — live data saved as Main")
-                refreshAll()
-                if (openNewSlotSheet) {
-                    _uiState.update { it.copy(creatingSlotForApp = managed) }
-                }
-            }.onFailure { err ->
-                emitMessage("Failed to add app: ${err.message}")
-            }
-        }
-    }
-
-    fun openCreateSlotSheet(app: ManagedApp) {
-        _uiState.update { it.copy(creatingSlotForApp = app) }
-    }
-
-    fun dismissCreateSlotSheet() {
-        _uiState.update { it.copy(creatingSlotForApp = null) }
-    }
-
-    fun createSlot(
-        app: ManagedApp,
-        slotName: String,
-        cloneActiveData: Boolean,
-        includeExternal: Boolean,
-        switchImmediately: Boolean
-    ) {
-        if (!requireRoot()) return
-        dismissCreateSlotSheet()
-        runBusy(if (cloneActiveData) "Duplicating ${app.label} into \"$slotName\"…" else "Creating \"$slotName\"…") {
-            val res = engine.createContainerSlot(
-                packageName = app.packageName,
-                slotName = slotName,
-                cloneActiveData = cloneActiveData,
-                includeExternal = includeExternal
-            )
-            res.onSuccess { created ->
-                if (switchImmediately) {
-                    val swap = engine.switchContainer(
-                        packageName = app.packageName,
-                        targetSlotId = created.id,
-                        autoLaunch = preferences.value.autoLaunchOnSwitch
-                    )
-                    emitMessage(
-                        if (swap.isSuccess) "Created & switched to ${created.name}"
-                        else "Created ${created.name}, but switch failed: ${swap.combinedOutput}"
-                    )
-                } else {
-                    emitMessage("Created container \"${created.name}\" for ${app.label}")
-                }
-                refreshAll()
-            }.onFailure { err ->
-                emitMessage("Could not create container: ${err.message}")
-            }
-        }
-    }
-
-    fun switchToSlot(app: ManagedApp, slot: ContainerSlot, launchOverride: Boolean? = null) {
-        if (!requireRoot()) return
-        val shouldLaunch = launchOverride ?: preferences.value.autoLaunchOnSwitch
-        runBusy("Switching ${app.label} → ${slot.name}…") {
-            val res = engine.switchContainer(app.packageName, slot.id, autoLaunch = shouldLaunch)
-            emitMessage(
-                if (res.isSuccess) "${app.label} switched to ${slot.name}"
-                else "Switch failed: ${res.combinedOutput}"
-            )
-            refreshAll()
-        }
-    }
-
-    fun launchApp(app: ManagedApp) {
-        if (!requireRoot()) return
+    fun refreshAll() {
         viewModelScope.launch {
-            val res = engine.launchApp(app.packageName)
-            if (!res.isSuccess) {
-                emitMessage("Launch failed: ${res.combinedOutput}")
+            _uiState.update {
+                it.copy(
+                    isRefreshing = true,
+                    probeGate = CompatibilityProbe.loadProbeGate(appContext),
+                    rebootState = CompatibilityProbe.loadRebootState(appContext),
+                    legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
+                )
             }
-            refreshAll()
-        }
-    }
-
-    // ---- Slot Action Sheet ----
-
-    fun inspectSlot(app: ManagedApp, slot: ContainerSlot) {
-        _uiState.update { it.copy(inspectedSlotPair = app to slot) }
-    }
-
-    fun dismissSlotInspector() {
-        _uiState.update { it.copy(inspectedSlotPair = null) }
-    }
-
-    fun renameSlot(app: ManagedApp, slot: ContainerSlot, newName: String) {
-        if (!requireRoot()) return
-        viewModelScope.launch {
-            val res = engine.renameSlot(app.packageName, slot.id, newName)
-            emitMessage(if (res.isSuccess) "Renamed to $newName" else "Rename failed: ${res.combinedOutput}")
-            dismissSlotInspector()
-            refreshAll()
-        }
-    }
-
-    fun backupSlot(app: ManagedApp, slot: ContainerSlot) {
-        if (!requireRoot()) return
-        runBusy("Backing up ${app.label} (${slot.name})…") {
-            val res = engine.backupSlot(app.packageName, slot.id, slot.isActive)
-            res.onSuccess { b ->
-                emitMessage("Backup saved (${formatBytes(b.sizeBytes)})")
-                val list = withContext(Dispatchers.IO) { engine.listBackups() }
-                _uiState.update { it.copy(backups = list) }
-            }.onFailure { err ->
-                emitMessage(err.message ?: "Backup failed")
+            val bundle = TwinSpaceEngineProvider.acquire(appContext)
+            if (bundle != null) {
+                refreshAllInternal(bundle, refreshSizesInBackground = true)
             }
+            loadInstalledAppsInternal()
+            _uiState.update { it.copy(isRefreshing = false) }
         }
     }
 
-    fun deleteBackup(backup: SlotBackup) {
+    private suspend fun refreshAllInternal(
+        bundle: VaultEngineBundle,
+        refreshSizesInBackground: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val pkgs = bundle.metadataStore.listManagedPackages()
+        val disabled = AdvancedAppTools.queryDisabledPackages()
+        val running = AdvancedAppTools.queryRunningPackages()
+        val blockedUids = AdvancedAppTools.queryBlockedUids()
+        val cachedSizes = _uiState.value.sizeCache
+
+        val records = pkgs.mapNotNull { pkg ->
+            val meta = bundle.metadataStore.readOrRebuild(pkg) ?: return@mapNotNull null
+            val pkgInfo = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
+            val appInfo = pkgInfo?.applicationInfo
+            val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() } ?: pkg
+            val uid = appInfo?.uid ?: -1
+            val slotsWithCachedSize = meta.slots.map { slot ->
+                val cached = cachedSizes[SizeCacheStore.key(pkg, slot.id)] ?: slot.cachedSizeBytes
+                slot.copy(
+                    isActive = slot.id == meta.activeSlotId,
+                    cachedSizeBytes = cached
+                )
+            }
+            ManagedAppRecord(
+                packageName = pkg,
+                label = label,
+                versionName = pkgInfo?.versionName.orEmpty(),
+                uid = uid,
+                activeSlotId = meta.activeSlotId,
+                slots = slotsWithCachedSize,
+                includeExternalByDefault = meta.includeExternalByDefault,
+                isFrozen = pkg in disabled,
+                isRunning = pkg in running,
+                isNetBlocked = uid > 10000 && uid in blockedUids
+            )
+        }.sortedBy { it.label.lowercase() }
+
+        // Purge expired 7-day Trash items quietly inside the safe Trash validator.
+        bundle.trashManager.purgeExpired()
+        val trashItems = bundle.trashManager.listItems()
+        val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val migState = bundle.migrationEngine.readState()
+
+        // Ensure icons for managed apps are cached.
+        val iconUpdates = mutableMapOf<String, Bitmap>()
+        records.forEach { app ->
+            loadIconBitmap(app.packageName)?.let { iconUpdates[app.packageName] = it }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                managedApps = records,
+                trashItems = trashItems,
+                trashTotalBytes = trashBytes,
+                migrationState = migState,
+                appIcons = state.appIcons + iconUpdates,
+                probeGate = CompatibilityProbe.loadProbeGate(appContext)
+            )
+        }
+
+        if (refreshSizesInBackground && records.isNotEmpty()) {
+            refreshSizesAsync(bundle, records)
+        }
+    }
+
+    private fun refreshSizesAsync(bundle: VaultEngineBundle, records: List<ManagedAppRecord>) {
         viewModelScope.launch(Dispatchers.IO) {
-            engine.deleteBackup(backup)
-            val list = engine.listBackups()
-            _uiState.update { it.copy(backups = list) }
-            emitMessage("Backup deleted")
-        }
-    }
-
-    fun resetSlot(app: ManagedApp, slot: ContainerSlot) {
-        if (!requireRoot()) return
-        dismissSlotInspector()
-        runBusy("Resetting ${slot.name}…") {
-            val res = engine.resetSlot(app.packageName, slot.id)
-            emitMessage(if (res.isSuccess) "Reset ${slot.name} to fresh state" else "Reset failed: ${res.combinedOutput}")
-            refreshAll()
-        }
-    }
-
-    fun deleteSlot(app: ManagedApp, slot: ContainerSlot) {
-        if (!requireRoot()) return
-        dismissSlotInspector()
-        runBusy("Deleting container ${slot.name}…") {
-            val res = engine.deleteParkedSlot(app.packageName, slot.id)
-            emitMessage(if (res.isSuccess) "Deleted container ${slot.name}" else res.combinedOutput.ifBlank { "Delete failed" })
-            refreshAll()
-        }
-    }
-
-    // ---- App Privacy & Controls Sheet ----
-
-    fun inspectAppPrivacy(app: ManagedApp) {
-        _uiState.update {
-            it.copy(
-                inspectedApp = app,
-                inspectedIsolation = AppIsolationState(isNetBlocked = app.isNetBlocked),
-                isLoadingIsolation = it.environment.isRootGranted
-            )
-        }
-        if (_uiState.value.environment.isRootGranted) {
-            viewModelScope.launch {
-                val iso = engine.readAppIsolationState(app.packageName, app.uid)
-                _uiState.update { it.copy(inspectedIsolation = iso, isLoadingIsolation = false) }
+            val updated = _uiState.value.sizeCache.toMutableMap()
+            for (app in records) {
+                for (slot in app.slots) {
+                    val isActive = slot.id == app.activeSlotId
+                    val cePath = if (isActive) bundle.paths.liveCe(app.packageName) else bundle.paths.slotCe(app.packageName, slot.id)
+                    val dePath = if (isActive) bundle.paths.liveDe(app.packageName) else bundle.paths.slotDe(app.packageName, slot.id)
+                    val total = TreeOps.computeDirSize(bundle.fs, cePath) + TreeOps.computeDirSize(bundle.fs, dePath)
+                    updated[SizeCacheStore.key(app.packageName, slot.id)] = total
+                }
+            }
+            sizeCacheStore.saveAll(updated)
+            _uiState.update { state ->
+                state.copy(
+                    sizeCache = updated,
+                    managedApps = state.managedApps.map { app ->
+                        app.copy(
+                            slots = app.slots.map { s ->
+                                s.copy(cachedSizeBytes = updated[SizeCacheStore.key(app.packageName, s.id)] ?: s.cachedSizeBytes)
+                            }
+                        )
+                    }
+                )
             }
         }
     }
 
-    fun dismissAppPrivacy() {
-        _uiState.update { it.copy(inspectedApp = null) }
+    private suspend fun loadInstalledAppsInternal() = withContext(Dispatchers.IO) {
+        val showSys = _uiState.value.preferences.showSystemApps
+        val managedCounts = _uiState.value.managedApps.associate { it.packageName to it.slots.size }
+        val flags = PackageManager.GET_META_DATA
+        val list = runCatching { pm.getInstalledApplications(flags) }.getOrDefault(emptyList())
+            .filter { info ->
+                if (info.packageName == appContext.packageName) return@filter false
+                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                if (!showSys && isSys) return@filter false
+                pm.getLaunchIntentForPackage(info.packageName) != null || info.packageName in managedCounts
+            }
+            .map { info ->
+                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
+                val ver = runCatching { pm.getPackageInfo(info.packageName, 0).versionName.orEmpty() }.getOrDefault("")
+                InstalledAppSummary(
+                    packageName = info.packageName,
+                    label = label,
+                    versionName = ver,
+                    isSystem = isSys,
+                    managedAccountCount = managedCounts[info.packageName] ?: 0
+                )
+            }
+            .sortedBy { it.label.lowercase() }
+
+        _uiState.update { it.copy(installedApps = list) }
     }
 
-    fun toggleFreezeApp(app: ManagedApp) {
-        if (!requireRoot()) return
-        val freeze = !app.isFrozen
-        runBusy(if (freeze) "Freezing ${app.label}…" else "Unfreezing ${app.label}…") {
-            val res = engine.setAppFrozen(app.packageName, freeze)
-            emitMessage(
-                if (res.isSuccess) if (freeze) "${app.label} frozen" else "${app.label} unfrozen"
-                else "Freeze failed: ${res.combinedOutput}"
-            )
-            refreshAll()
+    fun requestIcon(packageName: String) {
+        if (iconCache.get(packageName) != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = loadIconBitmap(packageName) ?: return@launch
+            _uiState.update { it.copy(appIcons = it.appIcons + (packageName to bmp)) }
         }
     }
 
-    fun forceStopApp(app: ManagedApp) {
-        if (!requireRoot()) return
+    private fun loadIconBitmap(packageName: String): Bitmap? {
+        iconCache.get(packageName)?.let { return it }
+        return runCatching {
+            val d = pm.getApplicationIcon(packageName)
+            val bmp = d.toBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            iconCache.put(packageName, bmp)
+            bmp
+        }.getOrNull()
+    }
+
+    // ---- Compatibility Probe ----
+
+    fun runCompatibilityProbe() {
         viewModelScope.launch {
-            val res = engine.forceStopApp(app.packageName)
-            emitMessage(if (res.isSuccess) "${app.label} stopped" else "Stop failed: ${res.combinedOutput}")
-            refreshAll()
+            _uiState.update { it.copy(isProbing = true) }
+            val serviceRes = RootClient.getService(appContext)
+            if (serviceRes.isFailure) {
+                _uiState.update { it.copy(isProbing = false) }
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(
+                    UiEvent.Error(
+                        AppErrorUi(
+                            title = "Could not start root helper",
+                            detail = serviceRes.exceptionOrNull()?.message ?: "RootService failed to bind.",
+                            nextStep = "Check that root access is granted in your root manager."
+                        )
+                    )
+                )
+                return@launch
+            }
+            val service = serviceRes.getOrThrow()
+            val provider = RootClient.detectProviderViaLibsu()
+            val report = CompatibilityProbe.runFullProbe(appContext, service, provider)
+            val gate = CompatibilityProbe.loadProbeGate(appContext)
+            AdvancedAppTools.record("Compatibility probe", report.allPairsPassed, "ce=${gate.cePassed} de=${gate.dePassed} ext=${gate.extPassed}")
+            _uiState.update {
+                it.copy(
+                    isProbing = false,
+                    rootGranted = true,
+                    rootProvider = provider,
+                    probeReport = report,
+                    probeGate = gate
+                )
+            }
+            _events.emit(if (report.allPairsPassed) UiEvent.ConfirmHaptic else UiEvent.RejectHaptic)
         }
     }
 
-    fun clearAppCache(app: ManagedApp) {
-        if (!requireRoot()) return
-        runBusy("Clearing cache for ${app.label}…") {
-            val res = engine.clearCache(app.packageName)
-            emitMessage(if (res.isSuccess) "Cleared cache for ${app.label}" else "Failed: ${res.combinedOutput}")
-        }
-    }
-
-    fun unenrollApp(app: ManagedApp) {
-        if (!requireRoot()) return
-        dismissAppPrivacy()
-        runBusy("Removing ${app.label} from TwinSpace…") {
-            val res = engine.unenrollApp(app.packageName)
-            emitMessage(
-                if (res.isSuccess) "Removed ${app.label} (active account untouched)"
-                else "Remove failed: ${res.combinedOutput}"
-            )
-            refreshAll()
-        }
-    }
-
-    fun setNetworkBlocked(app: ManagedApp, blocked: Boolean) {
-        if (!requireRoot()) return
-        if (app.uid <= 10000) {
-            emitMessage("UID unavailable for ${app.label}")
-            return
-        }
+    fun prepareRebootProbe() {
         viewModelScope.launch {
-            val res = engine.setNetworkBlocked(app.uid, blocked)
+            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
+            val res = CompatibilityProbe.prepareRebootCheck(appContext, service)
             if (res.isSuccess) {
-                _uiState.update { it.copy(inspectedIsolation = it.inspectedIsolation.copy(isNetBlocked = blocked)) }
-                emitMessage(if (blocked) "Internet blocked for ${app.label}" else "Internet restored")
+                _uiState.update { it.copy(rebootState = res.getOrNull()) }
+                _events.emit(UiEvent.Message("Test files placed. Restart your phone, then tap Verify."))
+            } else {
+                _events.emit(
+                    UiEvent.Error(
+                        AppErrorUi("Prepare failed", res.exceptionOrNull()?.message.orEmpty(), "Check root access.")
+                    )
+                )
+            }
+        }
+    }
+
+    fun verifyRebootProbe() {
+        viewModelScope.launch {
+            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
+            val res = CompatibilityProbe.verifyRebootCheck(appContext, service)
+            if (res.isSuccess) {
+                val report = res.getOrNull()
+                val gate = CompatibilityProbe.loadProbeGate(appContext)
+                _uiState.update { it.copy(rebootVerifyReport = report, probeGate = gate) }
+                if (report?.didReboot == true && gate.canMutateAccounts) {
+                    _events.emit(UiEvent.ConfirmHaptic)
+                    _events.emit(UiEvent.Message("Reboot check passed. Account switching is now unlocked."))
+                } else if (report?.didReboot == false) {
+                    _events.emit(UiEvent.Message("Phone has not restarted yet. Reboot first, then tap Verify."))
+                } else {
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Message("Reboot check failed. Switching stays blocked."))
+                }
+            } else {
+                _events.emit(UiEvent.Message(res.exceptionOrNull()?.message ?: "Verify failed"))
+            }
+        }
+    }
+
+    fun cleanupRebootProbe() {
+        viewModelScope.launch {
+            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
+            val res = CompatibilityProbe.cleanupRebootCheck(appContext, service)
+            _uiState.update { it.copy(rebootState = null, rebootVerifyReport = null) }
+            _events.emit(UiEvent.Message(res.getOrElse { it.message ?: "Cleanup finished" }))
+        }
+    }
+
+    // ---- Vault Operations ----
+
+    fun enrollApp(packageName: String, onDone: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: run {
+                onDone?.invoke(false)
+                return@launch
+            }
+            val res = bundle.switchMachine.enrollApp(
+                packageName = packageName,
+                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault
+            )
+            handleEngineResult(res, successMsg = "Added app. Current login saved as Main.") {
+                refreshAllInternal(bundle, refreshSizesInBackground = true)
+                loadInstalledAppsInternal()
+                onDone?.invoke(true)
+            }
+            if (res is EngineResult.Err) onDone?.invoke(false)
+        }
+    }
+
+    fun createFreshAccount(
+        packageName: String,
+        name: String,
+        colorKey: String,
+        includeExternal: Boolean
+    ) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.createFreshAccount(packageName, name, colorKey, includeExternal)
+            handleEngineResult(res, successMsg = "Created fresh account") {
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
+        }
+    }
+
+    fun updateAccountAppearance(packageName: String, slotId: String, name: String, colorKey: String) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.updateAccountAppearance(packageName, slotId, name, colorKey)
+            handleEngineResult(res, successMsg = "Account updated") {
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
+        }
+    }
+
+    fun switchAccount(packageName: String, targetSlotId: String, launchOverride: Boolean? = null) {
+        if (_uiState.value.switchProgress != null) return
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val launch = launchOverride ?: _uiState.value.preferences.autoLaunchOnSwitch
+            _uiState.update {
+                it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, SwitchStage.PREFLIGHT))
+            }
+            val res = bundle.switchMachine.switchAccount(
+                packageName = packageName,
+                targetSlotId = targetSlotId,
+                launchAfter = launch,
+                onStage = { stage ->
+                    _uiState.update {
+                        it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, stage))
+                    }
+                }
+            )
+            _uiState.update { it.copy(switchProgress = null) }
+            when (res) {
+                is EngineResult.Ok -> {
+                    prefsRepo.setLastSwitchDurationMs(res.durationMs)
+                    AdvancedAppTools.record("Switch account", true, "duration=${res.durationMs}ms")
+                    _uiState.update { it.copy(verifiedPulseKey = "$packageName::$targetSlotId") }
+                    _events.emit(UiEvent.ConfirmHaptic)
+                    res.warning?.let { _events.emit(UiEvent.Message(it)) }
+                    refreshAllInternal(bundle, refreshSizesInBackground = false)
+                }
+                is EngineResult.Err -> {
+                    AdvancedAppTools.record("Switch account", false, "errno=${res.errno}")
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                }
+            }
+        }
+    }
+
+    fun handleShortcutIntent(intent: Intent?) {
+        val pkg = intent?.getStringExtra(com.example.data.ShortcutHelper.EXTRA_SWITCH_PACKAGE) ?: return
+        val slotId = intent.getStringExtra(com.example.data.ShortcutHelper.EXTRA_SWITCH_SLOT) ?: return
+        if (Validators.isValidPackageName(pkg) && Validators.isValidSlotId(slotId)) {
+            switchAccount(pkg, slotId, launchOverride = true)
+        }
+    }
+
+    fun duplicateAccount(
+        packageName: String,
+        sourceSlotId: String,
+        newName: String,
+        colorKey: String,
+        includeExternal: Boolean
+    ) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            taskCancelFlag.set(false)
+            _uiState.update {
+                it.copy(activeTaskProgress = VaultProgress("Preparing copy…"), isTaskCancellable = true)
+            }
+            try {
+                val res = bundle.duplicateEngine.duplicateAccount(
+                    packageName = packageName,
+                    sourceSlotId = sourceSlotId,
+                    newName = newName,
+                    colorKey = colorKey,
+                    includeExternal = includeExternal,
+                    isCancelled = { taskCancelFlag.get() },
+                    onProgress = { p -> _uiState.update { it.copy(activeTaskProgress = p) } }
+                )
+                handleEngineResult(res, successMsg = "Account duplicated") {
+                    refreshAllInternal(bundle, refreshSizesInBackground = true)
+                }
+            } catch (_: CancellationException) {
+                _events.emit(UiEvent.Message("Duplicate cancelled. No account was changed."))
+            } finally {
+                _uiState.update { it.copy(activeTaskProgress = null, isTaskCancellable = false) }
+            }
+        }
+    }
+
+    fun cancelActiveTask() {
+        taskCancelFlag.set(true)
+    }
+
+    fun resetAccount(packageName: String, slotId: String) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.resetAccount(packageName, slotId)
+            when (res) {
+                is EngineResult.Ok -> {
+                    _events.emit(UiEvent.ConfirmHaptic)
+                    AdvancedAppTools.record("Reset account", true, "moved_to_trash")
+                    val item = res.value
+                    if (item != null) {
+                        _events.emit(UiEvent.UndoTrash("Account reset. Old data moved to Trash.", item))
+                    } else {
+                        _events.emit(UiEvent.Message("Account reset"))
+                    }
+                    refreshAllInternal(bundle, refreshSizesInBackground = false)
+                }
+                is EngineResult.Err -> {
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                }
+            }
+        }
+    }
+
+    fun deleteParkedAccount(packageName: String, slotId: String) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.deleteParkedAccount(packageName, slotId)
+            when (res) {
+                is EngineResult.Ok -> {
+                    _events.emit(UiEvent.ConfirmHaptic)
+                    AdvancedAppTools.record("Delete account", true, "moved_to_trash")
+                    _events.emit(UiEvent.UndoTrash("Moved ${res.value.displayName} to Trash", res.value))
+                    refreshAllInternal(bundle, refreshSizesInBackground = false)
+                }
+                is EngineResult.Err -> {
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+                }
+            }
+        }
+    }
+
+    fun removeAppKeepAccount(packageName: String, keepSlotId: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.removeAppKeepAccount(packageName, keepSlotId)
+            handleEngineResult(res, successMsg = "Removed from TwinSpace. Chosen account stayed live.") {
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+                loadInstalledAppsInternal()
+                onDone()
+            }
+        }
+    }
+
+    // ---- Trash ----
+
+    fun restoreTrashItem(item: TrashItem) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = withContext(Dispatchers.IO) {
+                bundle.trashManager.restoreDeletedSlot(item, bundle.metadataStore)
+            }
+            handleEngineResult(res, successMsg = "Restored ${item.displayName}") {
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
+        }
+    }
+
+    fun deleteTrashForever(trashId: String) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            withContext(Dispatchers.IO) { bundle.trashManager.deleteForever(trashId) }
+            AdvancedAppTools.record("Delete trash item", true)
+            refreshAllInternal(bundle, refreshSizesInBackground = false)
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val count = withContext(Dispatchers.IO) { bundle.trashManager.emptyAll() }
+            AdvancedAppTools.record("Empty trash", true, "removed=$count")
+            _events.emit(UiEvent.Message("Trash emptied ($count items)"))
+            refreshAllInternal(bundle, refreshSizesInBackground = false)
+        }
+    }
+
+    // ---- Migration ----
+
+    fun runManualMigration() {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            _uiState.update {
+                it.copy(activeTaskProgress = VaultProgress("Migrating old vault…"), isTaskCancellable = false)
+            }
+            val res = bundle.migrationEngine.runManualMigration { p ->
+                _uiState.update { it.copy(activeTaskProgress = p) }
+            }
+            _uiState.update { it.copy(activeTaskProgress = null) }
+            handleEngineResult(res, successMsg = "Migration verified. Old vault was kept untouched.") {
+                refreshAllInternal(bundle, refreshSizesInBackground = true)
+            }
+        }
+    }
+
+    // ---- Encrypted Backup / Restore (SAF) ----
+
+    fun exportEncryptedBackup(packageName: String, slotId: String, password: CharArray, targetUri: Uri) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: run {
+                password.fill('\u0000')
+                return@launch
+            }
+            _uiState.update {
+                it.copy(activeTaskProgress = VaultProgress("Preparing encrypted backup…"), isTaskCancellable = false)
+            }
+            val res = withContext(Dispatchers.IO) {
+                val out = appContext.contentResolver.openOutputStream(targetUri)
+                    ?: run {
+                        password.fill('\u0000')
+                        return@withContext EngineResult.Err("Cannot write file", "Destination could not be opened.", "Choose another folder.")
+                    }
+                out.use {
+                    bundle.backupEngine.exportBackup(
+                        packageName = packageName,
+                        slotId = slotId,
+                        password = password,
+                        outputStream = it,
+                        onProgress = { p -> _uiState.update { s -> s.copy(activeTaskProgress = p) } }
+                    )
+                }
+            }
+            _uiState.update { it.copy(activeTaskProgress = null) }
+            handleEngineResult(res, successMsg = "Encrypted backup saved") {
+                AdvancedAppTools.record("Export backup", true)
+            }
+        }
+    }
+
+    fun restoreEncryptedBackup(password: CharArray, sourceUri: Uri) {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: run {
+                password.fill('\u0000')
+                return@launch
+            }
+            _uiState.update {
+                it.copy(activeTaskProgress = VaultProgress("Opening encrypted backup…"), isTaskCancellable = false)
+            }
+            val res = withContext(Dispatchers.IO) {
+                val inp = appContext.contentResolver.openInputStream(sourceUri)
+                    ?: run {
+                        password.fill('\u0000')
+                        return@withContext EngineResult.Err("Cannot read file", "Backup file could not be opened.", "Select the backup file again.")
+                    }
+                inp.use {
+                    bundle.backupEngine.restoreBackupToNewSlot(
+                        password = password,
+                        inputStream = it,
+                        onProgress = { p -> _uiState.update { s -> s.copy(activeTaskProgress = p) } }
+                    )
+                }
+            }
+            _uiState.update { it.copy(activeTaskProgress = null) }
+            handleEngineResult(res, successMsg = "Restored backup into a new account") {
+                AdvancedAppTools.record("Restore backup", true)
+                refreshAllInternal(bundle, refreshSizesInBackground = true)
+            }
+        }
+    }
+
+    // ---- Advanced Privacy & Maintenance Tools ----
+
+    fun loadPrivacyForApp(app: ManagedAppRecord) {
+        viewModelScope.launch {
+            val (notif, bg, clip) = AdvancedAppTools.queryAppOpsState(app.packageName)
+            _uiState.update {
+                it.copy(
+                    privacyMap = it.privacyMap + (app.packageName to AppPrivacyUi(
+                        packageName = app.packageName,
+                        isNetBlocked = app.isNetBlocked,
+                        isNotifMuted = notif,
+                        isBgRestricted = bg,
+                        isClipboardBlocked = clip
+                    ))
+                )
+            }
+        }
+    }
+
+    fun toggleFreeze(app: ManagedAppRecord) {
+        viewModelScope.launch {
+            val res = AdvancedAppTools.setPackageFrozen(app.packageName, !app.isFrozen)
+            if (res.isSuccess) {
+                _events.emit(UiEvent.Message(if (app.isFrozen) "App unfrozen" else "App frozen"))
                 refreshAll()
             } else {
-                emitMessage("Firewall failed: ${res.combinedOutput}")
+                _events.emit(UiEvent.Error(AppErrorUi("Action failed", res.exceptionOrNull()?.message.orEmpty(), "Try again.")))
             }
         }
     }
 
-    fun setNotificationMuted(app: ManagedApp, muted: Boolean) {
-        if (!requireRoot()) return
+    fun forceStopApp(packageName: String) {
         viewModelScope.launch {
-            val res = engine.setNotificationMuted(app.packageName, muted)
-            if (res.isSuccess) {
-                _uiState.update { it.copy(inspectedIsolation = it.inspectedIsolation.copy(isNotifMuted = muted)) }
-                emitMessage(if (muted) "Notifications muted" else "Notifications allowed")
-            } else {
-                emitMessage("AppOps failed: ${res.combinedOutput}")
-            }
+            val res = AdvancedAppTools.forceStop(packageName)
+            _events.emit(UiEvent.Message(if (res.isSuccess) "App stopped" else "Could not stop app"))
         }
     }
-
-    fun setBackgroundRestricted(app: ManagedApp, restricted: Boolean) {
-        if (!requireRoot()) return
-        viewModelScope.launch {
-            val res = engine.setBackgroundRestricted(app.packageName, restricted)
-            if (res.isSuccess) {
-                _uiState.update { it.copy(inspectedIsolation = it.inspectedIsolation.copy(isBgRestricted = restricted)) }
-                emitMessage(if (restricted) "Background run restricted" else "Background run allowed")
-            } else {
-                emitMessage("AppOps failed: ${res.combinedOutput}")
-            }
-        }
-    }
-
-    fun setClipboardBlocked(app: ManagedApp, blocked: Boolean) {
-        if (!requireRoot()) return
-        viewModelScope.launch {
-            val res = engine.setClipboardBlocked(app.packageName, blocked)
-            if (res.isSuccess) {
-                _uiState.update { it.copy(inspectedIsolation = it.inspectedIsolation.copy(isClipboardBlocked = blocked)) }
-                emitMessage(if (blocked) "Clipboard read blocked" else "Clipboard read allowed")
-            } else {
-                emitMessage("AppOps failed: ${res.combinedOutput}")
-            }
-        }
-    }
-
-    // ---- Global Root Vault Maintenance ----
 
     fun stopAllManagedApps() {
-        if (!requireRoot()) return
-        val pkgs = _uiState.value.managedApps.map { it.packageName }
-        if (pkgs.isEmpty()) {
-            emitMessage("No apps managed yet")
-            return
-        }
-        runBusy("Stopping ${pkgs.size} managed app(s)…") {
-            val count = engine.stopAllManagedApps(pkgs)
-            emitMessage("Cleanly stopped $count app(s)")
-            refreshAll()
+        viewModelScope.launch {
+            val count = AdvancedAppTools.forceStopMany(_uiState.value.managedApps.map { it.packageName })
+            _events.emit(UiEvent.Message("Stopped $count managed apps"))
         }
     }
 
-    fun verifyVault() {
-        if (!requireRoot()) return
-        runBusy("Verifying TwinSpace vault…") {
-            val res = engine.verifyVault()
-            emitMessage(if (res.isSuccess) res.stdout.trim().ifBlank { "Vault OK" } else "Vault check failed: ${res.combinedOutput}")
-            refreshAll()
+    fun clearAppCache(packageName: String) {
+        viewModelScope.launch {
+            val res = AdvancedAppTools.clearCacheOnly(packageName)
+            _events.emit(UiEvent.Message(if (res.isSuccess) "Cache cleared" else "Could not clear cache"))
         }
     }
 
-    fun clearCommandLog() {
-        shell.clearLog()
+    fun toggleNetworkBlock(app: ManagedAppRecord, blocked: Boolean) {
+        viewModelScope.launch {
+            val res = AdvancedAppTools.setNetworkBlocked(app.uid, blocked)
+            if (res.isSuccess) {
+                _uiState.update { state ->
+                    val prev = state.privacyMap[app.packageName] ?: AppPrivacyUi(app.packageName)
+                    state.copy(privacyMap = state.privacyMap + (app.packageName to prev.copy(isNetBlocked = blocked)))
+                }
+                refreshAll()
+            } else {
+                _events.emit(UiEvent.Message(res.exceptionOrNull()?.message ?: "Firewall failed"))
+            }
+        }
     }
 
-    // ---- Theme & Settings ----
-
-    fun setThemePreset(presetId: String) {
-        viewModelScope.launch { prefsRepo.setThemePreset(presetId) }
+    fun setAppOp(packageName: String, op: String, restricted: Boolean) {
+        viewModelScope.launch {
+            val res = AdvancedAppTools.setAppOp(packageName, op, restricted)
+            if (res.isSuccess) {
+                _uiState.update { state ->
+                    val prev = state.privacyMap[packageName] ?: AppPrivacyUi(packageName)
+                    val next = when (op) {
+                        "POST_NOTIFICATION" -> prev.copy(isNotifMuted = restricted)
+                        "RUN_IN_BACKGROUND" -> prev.copy(isBgRestricted = restricted)
+                        "READ_CLIPBOARD" -> prev.copy(isClipboardBlocked = restricted)
+                        else -> prev
+                    }
+                    state.copy(privacyMap = state.privacyMap + (packageName to next))
+                }
+            } else {
+                _events.emit(UiEvent.Message(res.exceptionOrNull()?.message ?: "Setting failed"))
+            }
+        }
     }
 
-    fun setThemeMode(mode: String) {
-        viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun runManualRecovery() {
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            val res = bundle.switchMachine.recover()
+            if (res is EngineResult.Ok) {
+                _events.emit(UiEvent.Message(res.value.summary))
+                refreshAllInternal(bundle, refreshSizesInBackground = false)
+            }
+        }
     }
 
-    fun setBgAnimation(style: String) {
-        viewModelScope.launch { prefsRepo.setBgAnimation(style) }
-    }
+    // ---- Preferences ----
 
-    fun setHeaderStyle(style: String) {
-        viewModelScope.launch { prefsRepo.setHeaderStyle(style) }
-    }
-
-    fun setGlassCards(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setGlassCards(enabled) }
-    }
-
-    fun setCardOutlines(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setCardOutlines(enabled) }
-    }
-
-    fun setPureBlack(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setPureBlack(enabled) }
-    }
-
-    fun setAutoLaunchOnSwitch(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setAutoLaunchOnSwitch(enabled) }
-    }
-
-    fun setIsolateExternalByDefault(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setIsolateExternalByDefault(enabled) }
-    }
-
+    fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { prefsRepo.setThemeMode(mode) } }
+    fun setThemePreset(presetId: String) { viewModelScope.launch { prefsRepo.setThemePresetId(presetId) } }
+    fun setBackdropStyle(style: com.example.data.BackdropStyle) { viewModelScope.launch { prefsRepo.setBackdropStyle(style) } }
+    fun setDynamicColor(enabled: Boolean) { viewModelScope.launch { prefsRepo.setDynamicColor(enabled) } }
+    fun setPureBlack(enabled: Boolean) { viewModelScope.launch { prefsRepo.setPureBlack(enabled) } }
+    fun setGlassCards(enabled: Boolean) { viewModelScope.launch { prefsRepo.setGlassCards(enabled) } }
+    fun setCardOutlines(enabled: Boolean) { viewModelScope.launch { prefsRepo.setCardOutlines(enabled) } }
+    fun setFloatingHeader(enabled: Boolean) { viewModelScope.launch { prefsRepo.setFloatingHeader(enabled) } }
+    fun setBiometricLock(enabled: Boolean) { viewModelScope.launch { prefsRepo.setBiometricLockEnabled(enabled) } }
+    fun setAutoLaunch(enabled: Boolean) { viewModelScope.launch { prefsRepo.setAutoLaunchOnSwitch(enabled) } }
+    fun setIsolateExternal(enabled: Boolean) { viewModelScope.launch { prefsRepo.setIsolateExternalByDefault(enabled) } }
     fun setShowSystemApps(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setShowSystemApps(enabled)
-            refreshAll()
+            loadInstalledAppsInternal()
         }
     }
+    fun completeOnboarding() { viewModelScope.launch { prefsRepo.setOnboardingCompleted(true) } }
+    fun dismissRecoveryBanner() { _uiState.update { it.copy(recoveryBanner = null) } }
+    fun dismissError() { _uiState.update { it.copy(pendingError = null) } }
+    fun clearLogs() { AdvancedAppTools.clearLogs() }
 
-    private fun requireRoot(): Boolean {
-        if (_uiState.value.environment.isRootGranted) return true
-        emitMessage("Grant root access (Magisk, KernelSU, or APatch) to continue")
-        return false
-    }
-
-    private fun runBusy(message: String, block: suspend () -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyMessage = message) }
-            try {
-                block()
-            } finally {
-                _uiState.update { it.copy(isBusy = false, busyMessage = null) }
+    private suspend fun <T> handleEngineResult(
+        res: EngineResult<T>,
+        successMsg: String,
+        onSuccess: suspend () -> Unit
+    ) {
+        when (res) {
+            is EngineResult.Ok -> {
+                _events.emit(UiEvent.ConfirmHaptic)
+                _events.emit(UiEvent.Message(res.warning ?: successMsg))
+                onSuccess()
             }
-        }
-    }
-
-    private fun emitMessage(text: String) {
-        _toastEvents.tryEmit(text)
-    }
-
-    companion object {
-        fun formatBytes(bytes: Long): String {
-            if (bytes < 1024L) return "$bytes B"
-            val kb = bytes / 1024.0
-            if (kb < 1024.0) return String.format("%.1f KB", kb)
-            val mb = kb / 1024.0
-            return String.format("%.2f MB", mb)
+            is EngineResult.Err -> {
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep)))
+            }
         }
     }
 }

@@ -1,21 +1,34 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve JNI native methods and class name used by libtwinspace_fs.so
+-keep class com.example.root.NativeFs {
+    native <methods>;
+    public *;
+}
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve libsu RootService implementation instantiated in the :root process
+-keep class com.example.root.TwinSpaceRootService {
+    public <init>();
+    public *;
+}
+-keep class * extends com.topjohnwu.superuser.ipc.RootService {
+    public <init>();
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve AIDL stub/proxy
+-keep class com.example.root.ITwinSpaceRoot { *; }
+-keep class com.example.root.ITwinSpaceRoot$* { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Preserve BroadcastReceiver and Quick Settings TileService entry points
+-keep class com.example.root.RecoveryBootReceiver {
+    public <init>();
+    public *;
+}
+-keep class com.example.tile.TwinSpaceQsTileService {
+    public <init>();
+    public *;
+}
+
+# Preserve AndroidX Biometric classes
+-dontwarn androidx.biometric.**
+
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

@@ -1,0 +1,1057 @@
+package com.example.domain
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+/**
+ * Core TwinSpace account-switching engine with:
+ * - One global [Mutex] lock covering every vault operation including recovery
+ * - Runtime [ProbeGateState] enforcement (CE/DE + reboot verified required before mutation)
+ * - Fsync-backed write-ahead [JournalStore]
+ * - Zero `rm -rf` on account data (moves to 7-day Trash by rename)
+ * - Zero silent rename→copy fallback (fails cleanly on EXDEV)
+ * - `RENAME_EXCHANGE` when both sides exist & probed supported, or journaled two-rename with `RENAME_NOREPLACE`
+ * - Android-recreated empty live directory quarantine by inode comparison
+ * - Fresh UID read & conditional recursive relabeling (only when UID changed / fresh / mismatch)
+ * - Reset via Trash (NO `pm clear`, preserving Keystore keys shared across accounts)
+ * - Remove app choosing which account stays live
+ */
+class SwitchStateMachine(
+    private val fs: FileSystem,
+    private val paths: VaultPaths,
+    private val globalLock: Mutex,
+    private val journalStore: JournalStore,
+    private val metadataStore: MetadataStore,
+    private val trashManager: TrashManager,
+    private val recoveryEngine: RecoveryEngine,
+    private val probeGateProvider: () -> ProbeGateState,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val crashHook: (stage: String) -> Unit = {}
+) {
+
+    suspend fun recover(): EngineResult<RecoveryEngine.RecoveryReport> = globalLock.withLock {
+        val report = recoveryEngine.recoverIfNeeded()
+        EngineResult.Ok(report)
+    }
+
+    suspend fun enrollApp(
+        packageName: String,
+        includeExternalDefault: Boolean
+    ): EngineResult<AppMetadata> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick an installed app from the list.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock EngineResult.Err("Compatibility check required", reason, "Open Settings → Diagnostics to run the check.")
+        }
+
+        recoveryEngine.recoverIfNeeded()
+
+        metadataStore.read(safePkg)?.let { existing ->
+            return@withLock EngineResult.Ok(existing)
+        }
+
+        val uid = fs.getPackageUid(safePkg)
+        if (uid <= 0) {
+            return@withLock EngineResult.Err("App not installed", "$safePkg was not found on this device.", "Install the app and try again.")
+        }
+
+        val allowExt = includeExternalDefault && gate.canIsolateExternal
+        val now = clockMs()
+        val mainSlot = AccountSlot(
+            id = "main",
+            name = "Main",
+            colorKey = AccountColor.BLUE.key,
+            isActive = true,
+            includeExternal = allowExt,
+            lastKnownUid = uid,
+            lastCeContext = fs.getSelinuxContext(paths.liveCe(safePkg)),
+            lastDeContext = fs.getSelinuxContext(paths.liveDe(safePkg)),
+            lastExtContext = if (allowExt) fs.getSelinuxContext(paths.liveExt(safePkg)) else "",
+            ceInode = fs.lstat(paths.liveCe(safePkg)).toInode(),
+            deInode = fs.lstat(paths.liveDe(safePkg)).toInode(),
+            extInode = if (allowExt) fs.lstat(paths.liveExt(safePkg)).toInode() else null,
+            createdAtMs = now,
+            lastUsedAtMs = now
+        )
+        val meta = AppMetadata(
+            packageName = safePkg,
+            activeSlotId = mainSlot.id,
+            includeExternalByDefault = allowExt,
+            slots = listOf(mainSlot)
+        )
+        val rc = metadataStore.write(meta)
+        if (rc != FileSystem.ERR_OK) {
+            return@withLock EngineResult.Err("Could not save app", fs.errnoName(rc), "Check root permissions and free storage.", rc)
+        }
+        val warning = if (includeExternalDefault && !gate.canIsolateExternal) {
+            "External app files are not isolated because the external check did not pass."
+        } else null
+        EngineResult.Ok(meta, warning = warning)
+    }
+
+    suspend fun createFreshAccount(
+        packageName: String,
+        displayName: String,
+        colorKey: String,
+        includeExternal: Boolean
+    ): EngineResult<AccountSlot> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick an installed app.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock EngineResult.Err("Compatibility check required", reason, "Run the compatibility check first.")
+        }
+
+        recoveryEngine.recoverIfNeeded()
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock EngineResult.Err("App not added", "Add $safePkg to TwinSpace first.", "Go to Add app.")
+
+        val slotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
+        val cleanName = Validators.sanitizeDisplayName(displayName, "Account ${meta.slots.size + 1}")
+        val allowExt = includeExternal && gate.canIsolateExternal
+        val now = clockMs()
+        val newSlot = AccountSlot(
+            id = slotId,
+            name = cleanName,
+            colorKey = AccountColor.fromKey(colorKey).key,
+            isActive = false,
+            includeExternal = allowExt,
+            cachedSizeBytes = 0L,
+            createdAtMs = now,
+            lastUsedAtMs = now
+        )
+        val updated = meta.copy(slots = meta.slots + newSlot)
+        val rc = metadataStore.write(updated)
+        if (rc != FileSystem.ERR_OK) {
+            return@withLock EngineResult.Err("Could not create account", fs.errnoName(rc), "Check root access and storage.", rc)
+        }
+        val warning = if (includeExternal && !gate.canIsolateExternal) {
+            "External files isolation is disabled because the external check did not pass."
+        } else null
+        EngineResult.Ok(newSlot, warning = warning)
+    }
+
+    suspend fun updateAccountAppearance(
+        packageName: String,
+        slotId: String,
+        newName: String,
+        newColorKey: String
+    ): EngineResult<AccountSlot> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick a valid app.") }
+        val safeSlot = runCatching { Validators.validateSlotId(slotId) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the account list.") }
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        val target = meta.slots.firstOrNull { it.id == safeSlot }
+            ?: return@withLock EngineResult.Err("Account not found", "The selected account no longer exists.", "Refresh the list.")
+
+        val updatedSlot = target.copy(
+            name = Validators.sanitizeDisplayName(newName, target.name),
+            colorKey = AccountColor.fromKey(newColorKey).key
+        )
+        val rc = metadataStore.write(meta.copy(slots = meta.slots.map { if (it.id == safeSlot) updatedSlot else it }))
+        if (rc != FileSystem.ERR_OK) {
+            return@withLock EngineResult.Err("Save failed", fs.errnoName(rc), "Try again.", rc)
+        }
+        EngineResult.Ok(updatedSlot)
+    }
+
+    /**
+     * Full switch state machine:
+     * IDLE → PREFLIGHT → LOCKED → JOURNALED → PARKED → ACTIVATED → LABELED → VERIFIED → COMMITTED
+     */
+    suspend fun switchAccount(
+        packageName: String,
+        targetSlotId: String,
+        launchAfter: Boolean,
+        onStage: (SwitchStage) -> Unit = {}
+    ): EngineResult<AppMetadata> = globalLock.withLock {
+        val startedNs = System.nanoTime()
+        onStage(SwitchStage.PREFLIGHT)
+
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock fail(onStage, "Invalid app ID", it.message.orEmpty(), "Pick an installed app.") }
+        val toId = runCatching { Validators.validateSlotId(targetSlotId) }
+            .getOrElse { return@withLock fail(onStage, "Invalid account ID", it.message.orEmpty(), "Refresh your accounts.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock fail(onStage, "Switching blocked", reason, "Open Settings → Diagnostics to pass the check.")
+        }
+
+        // Always recover before starting any switch.
+        recoveryEngine.recoverIfNeeded()
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock fail(onStage, "App not found", "Vault records for $safePkg are missing.", "Re-add the app from Add app.")
+        val fromId = meta.activeSlotId
+        val fromSlot = meta.slots.firstOrNull { it.id == fromId }
+            ?: return@withLock fail(onStage, "Active account missing", "Active account record is inconsistent.", "Run Recovery in Diagnostics.")
+        val toSlot = meta.slots.firstOrNull { it.id == toId }
+            ?: return@withLock fail(onStage, "Account not found", "Target account no longer exists.", "Refresh your accounts.")
+
+        if (fromId == toId) {
+            onStage(SwitchStage.COMMITTED)
+            if (launchAfter) fs.launchPackage(safePkg)
+            return@withLock EngineResult.Ok(meta, durationMs = elapsedMs(startedNs))
+        }
+
+        val freshUid = fs.getPackageUid(safePkg)
+        if (freshUid <= 10000) {
+            return@withLock fail(
+                onStage,
+                "App not installed",
+                "Could not read app UID for $safePkg.",
+                "Reinstall the app before switching accounts."
+            )
+        }
+
+        val liveCe = paths.liveCe(safePkg)
+        val liveDe = paths.liveDe(safePkg)
+        val liveExt = paths.liveExt(safePkg)
+        val fromCe = paths.slotCe(safePkg, fromId)
+        val fromDe = paths.slotDe(safePkg, fromId)
+        val fromExt = paths.slotExt(safePkg, fromId)
+        val toCe = paths.slotCe(safePkg, toId)
+        val toDe = paths.slotDe(safePkg, toId)
+        val toExt = paths.slotExt(safePkg, toId)
+
+        val swapExt = gate.canIsolateExternal && (fromSlot.includeExternal || toSlot.includeExternal)
+        val extWarning = if (!gate.canIsolateExternal && (fromSlot.includeExternal || toSlot.includeExternal)) {
+            "Switched without external files because the external check did not pass."
+        } else null
+
+        // Preflight symlink check on EVERY path we touch.
+        val checkPaths = buildList {
+            add(liveCe); add(liveDe); add(fromCe); add(fromDe); add(toCe); add(toDe)
+            if (swapExt) { add(liveExt); add(fromExt); add(toExt) }
+        }
+        for (p in checkPaths) {
+            if (fs.lstat(p).isSymlink) {
+                return@withLock fail(
+                    onStage,
+                    "Unsafe folder link",
+                    "Detected a symlink at $p.",
+                    "Switching stopped to protect your data."
+                )
+            }
+        }
+
+        // Preflight: ensure vault parent directories exist.
+        fs.mkdirsNoFollow(paths.slotsDirCe(safePkg))
+        fs.mkdirsNoFollow(paths.slotsDirDe(safePkg))
+        if (swapExt) fs.mkdirsNoFollow(paths.slotsDirExt(safePkg))
+
+        // Preflight: parked destination for `fromId` must NOT already hold data!
+        if (fs.lstat(fromCe).exists || fs.lstat(fromDe).exists || (swapExt && fs.lstat(fromExt).exists)) {
+            return@withLock fail(
+                onStage,
+                "Parked folder already exists",
+                "Destination for ${fromSlot.name} is not empty.",
+                "TwinSpace refused to overwrite it. Run Diagnostics recovery first."
+            )
+        }
+
+        // Capture SELinux contexts before moving anything.
+        val ceCtx = fs.getSelinuxContext(liveCe).ifBlank { fromSlot.lastCeContext }
+        val deCtx = fs.getSelinuxContext(liveDe).ifBlank { fromSlot.lastDeContext }
+        val extCtx = if (swapExt) fs.getSelinuxContext(liveExt).ifBlank { fromSlot.lastExtContext } else ""
+
+        // Capture Android-recreated empty live dir detection BEFORE disabling/stopping.
+        val wasEnabledBefore = fs.isPackageEnabled(safePkg)
+
+        // Write a LOCKING journal BEFORE disabling the target package so that if the process dies
+        // between pm disable-user and JOURNALED, recovery still knows to re-enable the target app.
+        val initialJournal = JournalEntry(
+            opId = "sw_${clockMs()}_${(1000..9999).random()}",
+            operation = JournalOperation.SWITCH,
+            packageName = safePkg,
+            fromSlotId = fromId,
+            toSlotId = toId,
+            phase = "LOCKING",
+            wasEnabledBefore = wasEnabledBefore,
+            swapExt = swapExt,
+            exchangeSupported = gate.exchangeSupportedCe && gate.exchangeSupportedDe && (!swapExt || gate.exchangeSupportedExt),
+            capturedUid = freshUid,
+            capturedCeCtx = ceCtx,
+            capturedDeCtx = deCtx,
+            capturedExtCtx = extCtx,
+            startedAtMs = clockMs()
+        )
+        val lockJournalRc = journalStore.write(initialJournal)
+        if (lockJournalRc != FileSystem.ERR_OK) {
+            return@withLock fail(
+                onStage,
+                "Could not save recovery record",
+                fs.errnoName(lockJournalRc),
+                "No account data was moved."
+            )
+        }
+
+        // LOCKED: disable target + force-stop + confirm all processes for UID are dead.
+        onStage(SwitchStage.LOCKED)
+        if (wasEnabledBefore) {
+            fs.disablePackage(safePkg)
+        }
+        fs.forceStopPackage(safePkg)
+        var attempts = 0
+        while (fs.isProcessRunningForUid(freshUid) && attempts < 20) {
+            Thread.sleep(50L)
+            fs.forceStopPackage(safePkg)
+            attempts++
+        }
+        if (fs.isProcessRunningForUid(freshUid)) {
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            journalStore.clear()
+            return@withLock fail(
+                onStage,
+                "App is still running",
+                "Could not stop all background processes for $safePkg.",
+                "Close the app manually and try again."
+            )
+        }
+        crashHook("SWITCH_LOCKED")
+
+        // Quarantine empty Android-recreated live dirs if their inode does not match saved active inode.
+        var qCeTrash = ""
+        var qDeTrash = ""
+        var qExtTrash = ""
+        val liveCeStatBefore = fs.lstat(liveCe)
+        val liveDeStatBefore = fs.lstat(liveDe)
+        val liveExtStatBefore = if (swapExt) fs.lstat(liveExt) else FileSystem.Stat(FileSystem.ERR_ENOENT)
+
+        val emptyCeRecreated = liveCeStatBefore.isDir &&
+            fromSlot.ceInode != null &&
+            liveCeStatBefore.toInode() != fromSlot.ceInode &&
+            TreeOps.isDirectoryEffectivelyEmpty(fs, liveCe)
+        val emptyDeRecreated = liveDeStatBefore.isDir &&
+            fromSlot.deInode != null &&
+            liveDeStatBefore.toInode() != fromSlot.deInode &&
+            TreeOps.isDirectoryEffectivelyEmpty(fs, liveDe)
+
+        val targetCeInode = fs.lstat(toCe).toInode()
+        val targetDeInode = fs.lstat(toDe).toInode()
+        val targetExtInode = if (swapExt) fs.lstat(toExt).toInode() else null
+
+        var journal = initialJournal.copy(
+            phase = "JOURNALED",
+            liveCeInodeBefore = liveCeStatBefore.toInode(),
+            liveDeInodeBefore = liveDeStatBefore.toInode(),
+            liveExtInodeBefore = liveExtStatBefore.toInode(),
+            targetCeInodeBefore = targetCeInode,
+            targetDeInodeBefore = targetDeInode,
+            targetExtInodeBefore = targetExtInode
+        )
+
+        // JOURNALED: write fsynced WAL before the FIRST filesystem mutation!
+        val jRc = journalStore.write(journal)
+        if (jRc != FileSystem.ERR_OK) {
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock fail(onStage, "Could not save recovery record", fs.errnoName(jRc), "No account data was moved.")
+        }
+        onStage(SwitchStage.JOURNALED)
+        crashHook("SWITCH_JOURNALED")
+
+        // Quarantine empty recreated folders instead of treating them as account data.
+        if (emptyCeRecreated) {
+            qCeTrash = trashManager.newTrashId(clockMs())
+            val qrc = trashManager.moveDirToTrash(liveCe, "ce", qCeTrash, "quarantine")
+            if (qrc == FileSystem.ERR_OK) {
+                trashManager.writeTrashManifest(
+                    TrashItem(
+                        trashId = qCeTrash,
+                        origin = TrashOrigin.QUARANTINED_EMPTY,
+                        packageName = safePkg,
+                        slotId = fromId,
+                        displayName = "Empty data folder (${fromSlot.name})",
+                        hasCe = true, hasDe = false, hasExt = false,
+                        sizeBytes = 0L, createdAtMs = clockMs(), expiresAtMs = clockMs() + TrashManager.RETENTION_MS
+                    )
+                )
+                journal = journal.copy(quarantinedCeTrashId = qCeTrash)
+                journalStore.write(journal)
+            }
+        }
+        if (emptyDeRecreated) {
+            qDeTrash = trashManager.newTrashId(clockMs())
+            val qrc = trashManager.moveDirToTrash(liveDe, "de", qDeTrash, "quarantine")
+            if (qrc == FileSystem.ERR_OK) {
+                trashManager.writeTrashManifest(
+                    TrashItem(
+                        trashId = qDeTrash,
+                        origin = TrashOrigin.QUARANTINED_EMPTY,
+                        packageName = safePkg,
+                        slotId = fromId,
+                        displayName = "Empty protected folder (${fromSlot.name})",
+                        hasCe = false, hasDe = true, hasExt = false,
+                        sizeBytes = 0L, createdAtMs = clockMs(), expiresAtMs = clockMs() + TrashManager.RETENTION_MS
+                    )
+                )
+                journal = journal.copy(quarantinedDeTrashId = qDeTrash)
+                journalStore.write(journal)
+            }
+        }
+
+        // PARKED + ACTIVATED:
+        // Use atomic RENAME_EXCHANGE per scope when BOTH live & target exist and exchange is verified;
+        // otherwise use journaled two-rename with RENAME_NOREPLACE.
+        val ceSwap = performScopeSwap(
+            live = liveCe,
+            parkedFrom = fromCe,
+            parkedTo = toCe,
+            allowExchange = gate.exchangeSupportedCe,
+            uid = freshUid,
+            ctx = ceCtx,
+            onParked = {
+                journal = journal.copy(phase = "PARKED", ceParked = true)
+                journalStore.write(journal)
+            },
+            onActivated = {
+                journal = journal.copy(ceParked = fs.lstat(fromCe).exists, ceActivated = true)
+                journalStore.write(journal)
+            }
+        )
+        if (ceSwap.isFailure) {
+            val err = ceSwap.exceptionOrNull()!!
+            val errCode = (err as? ErrnoException)?.errno ?: 0
+            recoveryEngine.recoverIfNeeded()
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock fail(
+                onStage,
+                "Switch stopped safely",
+                "Could not move app data: ${err.message}",
+                "Previous account restored. No files were copied or deleted.",
+                errCode
+            )
+        }
+        onStage(SwitchStage.PARKED)
+        crashHook("SWITCH_PARKED")
+
+        val deSwap = performScopeSwap(
+            live = liveDe,
+            parkedFrom = fromDe,
+            parkedTo = toDe,
+            allowExchange = gate.exchangeSupportedDe,
+            uid = freshUid,
+            ctx = deCtx,
+            onParked = {
+                journal = journal.copy(deParked = true)
+                journalStore.write(journal)
+            },
+            onActivated = {
+                journal = journal.copy(deParked = fs.lstat(fromDe).exists, deActivated = true)
+                journalStore.write(journal)
+            }
+        )
+        if (deSwap.isFailure) {
+            val err = deSwap.exceptionOrNull()!!
+            val errCode = (err as? ErrnoException)?.errno ?: 0
+            recoveryEngine.recoverIfNeeded()
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock fail(
+                onStage,
+                "Switch stopped safely",
+                "Could not move protected app data: ${err.message}",
+                "Previous account restored. No files were copied or deleted.",
+                errCode
+            )
+        }
+
+        if (swapExt) {
+            val extSwap = performScopeSwap(
+                live = liveExt,
+                parkedFrom = fromExt,
+                parkedTo = toExt,
+                allowExchange = gate.exchangeSupportedExt,
+                uid = freshUid,
+                ctx = extCtx,
+                onParked = {
+                    journal = journal.copy(extParked = true)
+                    journalStore.write(journal)
+                },
+                onActivated = {
+                    journal = journal.copy(extParked = fs.lstat(fromExt).exists, extActivated = true)
+                    journalStore.write(journal)
+                }
+            )
+            if (extSwap.isFailure) {
+                val err = extSwap.exceptionOrNull()!!
+                val errCode = (err as? ErrnoException)?.errno ?: 0
+                recoveryEngine.recoverIfNeeded()
+                if (wasEnabledBefore) fs.enablePackage(safePkg)
+                return@withLock fail(
+                    onStage,
+                    "Switch stopped safely",
+                    "Could not move external app data: ${err.message}",
+                    "Previous account restored. No files were copied or deleted.",
+                    errCode
+                )
+            }
+        }
+
+        journal = journal.copy(
+            phase = "ACTIVATED",
+            ceActivated = true,
+            deActivated = true,
+            extActivated = swapExt
+        )
+        journalStore.write(journal)
+        onStage(SwitchStage.ACTIVATED)
+        crashHook("SWITCH_ACTIVATED")
+
+        // LABELED: only recursively chown/relabel when UID changed (target reinstalled),
+        // fresh folder was created, or root folder context/owner doesn't match.
+        onStage(SwitchStage.LABELED)
+        val needCeRelabel = toSlot.lastKnownUid != freshUid ||
+            targetCeInode == null ||
+            fs.lstat(liveCe).uid != freshUid ||
+            (ceCtx.isNotBlank() && fs.getSelinuxContext(liveCe) != ceCtx)
+        val needDeRelabel = toSlot.lastKnownUid != freshUid ||
+            targetDeInode == null ||
+            fs.lstat(liveDe).uid != freshUid ||
+            (deCtx.isNotBlank() && fs.getSelinuxContext(liveDe) != deCtx)
+
+        if (needCeRelabel) {
+            TreeOps.relabelRecursive(fs, liveCe, freshUid, freshUid, ceCtx)
+        }
+        if (needDeRelabel) {
+            TreeOps.relabelRecursive(fs, liveDe, freshUid, freshUid, deCtx)
+        }
+        if (swapExt && fs.lstat(liveExt).isDir && extCtx.isNotBlank()) {
+            if (fs.getSelinuxContext(liveExt) != extCtx) {
+                fs.lsetSelinuxContext(liveExt, extCtx)
+            }
+        }
+        journal = journal.copy(phase = "LABELED")
+        journalStore.write(journal)
+        crashHook("SWITCH_LABELED")
+
+        // VERIFIED: confirm live dirs exist and match intended device+inode (when previously parked).
+        onStage(SwitchStage.VERIFIED)
+        val liveCeAfter = fs.lstat(liveCe)
+        val liveDeAfter = fs.lstat(liveDe)
+        val ceOk = liveCeAfter.isDir && (targetCeInode == null || liveCeAfter.toInode() == targetCeInode)
+        val deOk = liveDeAfter.isDir && (targetDeInode == null || liveDeAfter.toInode() == targetDeInode)
+        val parkedCeAfter = fs.lstat(fromCe)
+        val parkedDeAfter = fs.lstat(fromDe)
+        val parkedOk = (!emptyCeRecreated && liveCeStatBefore.isDir).let { if (it) parkedCeAfter.toInode() == liveCeStatBefore.toInode() else true } &&
+            (!emptyDeRecreated && liveDeStatBefore.isDir).let { if (it) parkedDeAfter.toInode() == liveDeStatBefore.toInode() else true }
+
+        if (!ceOk || !deOk || !parkedOk) {
+            recoveryEngine.recoverIfNeeded()
+            if (wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock fail(
+                onStage,
+                "Verification failed",
+                "Folder identity check did not match after moving.",
+                "Run Recovery in Settings → Diagnostics."
+            )
+        }
+
+        journal = journal.copy(phase = "VERIFIED")
+        journalStore.write(journal)
+        crashHook("SWITCH_VERIFIED")
+
+        // COMMITTED: write metadata atomically, clear journal, re-enable app ONLY if enabled before.
+        val now = clockMs()
+        val updatedMeta = meta.copy(
+            activeSlotId = toId,
+            slots = meta.slots.map { slot ->
+                when (slot.id) {
+                    toId -> slot.copy(
+                        isActive = true,
+                        lastKnownUid = freshUid,
+                        lastCeContext = ceCtx,
+                        lastDeContext = deCtx,
+                        lastExtContext = if (swapExt) extCtx else slot.lastExtContext,
+                        ceInode = liveCeAfter.toInode(),
+                        deInode = liveDeAfter.toInode(),
+                        extInode = if (swapExt) fs.lstat(liveExt).toInode() else slot.extInode,
+                        lastUsedAtMs = now
+                    )
+                    fromId -> slot.copy(
+                        isActive = false,
+                        ceInode = parkedCeAfter.toInode(),
+                        deInode = parkedDeAfter.toInode(),
+                        extInode = if (swapExt) fs.lstat(fromExt).toInode() else slot.extInode
+                    )
+                    else -> slot.copy(isActive = false)
+                }
+            }
+        )
+        val metaRc = metadataStore.write(updatedMeta)
+        if (metaRc != FileSystem.ERR_OK) {
+            return@withLock fail(
+                onStage,
+                "Could not save account state",
+                fs.errnoName(metaRc),
+                "Your data was switched; restart TwinSpace to recover."
+            )
+        }
+
+        crashHook("SWITCH_META_WRITTEN")
+        journalStore.clear()
+        onStage(SwitchStage.COMMITTED)
+
+        if (wasEnabledBefore) {
+            fs.enablePackage(safePkg)
+            if (launchAfter) {
+                fs.launchPackage(safePkg)
+            }
+        }
+
+        EngineResult.Ok(updatedMeta, durationMs = elapsedMs(startedNs), warning = extWarning)
+    }
+
+    /**
+     * Resets an account by moving its data to Trash by rename and creating an empty folder.
+     * NEVER calls `pm clear` (so Keystore keys shared by other accounts are preserved).
+     */
+    suspend fun resetAccount(
+        packageName: String,
+        slotId: String
+    ): EngineResult<TrashItem?> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick a valid app.") }
+        val safeSlot = runCatching { Validators.validateSlotId(slotId) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock EngineResult.Err("Reset blocked", reason, "Run the compatibility check first.")
+        }
+
+        recoveryEngine.recoverIfNeeded()
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        val slot = meta.slots.firstOrNull { it.id == safeSlot }
+            ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
+
+        val isActive = meta.activeSlotId == safeSlot
+        val wasEnabledBefore = if (isActive) fs.isPackageEnabled(safePkg) else false
+        val uid = fs.getPackageUid(safePkg)
+        val trashId = trashManager.newTrashId(clockMs())
+        val cePath = if (isActive) paths.liveCe(safePkg) else paths.slotCe(safePkg, safeSlot)
+        val dePath = if (isActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, safeSlot)
+        val extPath = if (isActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, safeSlot)
+        val doExt = slot.includeExternal && gate.canIsolateExternal
+
+        val ceCtx = if (isActive) fs.getSelinuxContext(cePath).ifBlank { slot.lastCeContext } else ""
+        val deCtx = if (isActive) fs.getSelinuxContext(dePath).ifBlank { slot.lastDeContext } else ""
+
+        if (isActive) {
+            if (wasEnabledBefore) fs.disablePackage(safePkg)
+            fs.forceStopPackage(safePkg)
+        }
+
+        val journal = JournalEntry(
+            opId = UUID.randomUUID().toString().replace("-", "").take(12),
+            operation = JournalOperation.RESET,
+            packageName = safePkg,
+            fromSlotId = safeSlot,
+            phase = "JOURNALED",
+            wasEnabledBefore = wasEnabledBefore,
+            swapExt = doExt,
+            capturedUid = uid,
+            capturedCeCtx = ceCtx,
+            capturedDeCtx = deCtx,
+            trashId = trashId,
+            startedAtMs = clockMs()
+        )
+        journalStore.write(journal)
+
+        val sizeBytes = TreeOps.computeDirSize(fs, cePath) +
+            TreeOps.computeDirSize(fs, dePath) +
+            (if (doExt) TreeOps.computeDirSize(fs, extPath) else 0L)
+
+        var movedCe = false
+        var movedDe = false
+        var movedExt = false
+        if (fs.lstat(cePath).isDir) {
+            if (trashManager.moveDirToTrash(cePath, "ce", trashId, "data") == FileSystem.ERR_OK) movedCe = true
+        }
+        if (fs.lstat(dePath).isDir) {
+            if (trashManager.moveDirToTrash(dePath, "de", trashId, "data") == FileSystem.ERR_OK) movedDe = true
+        }
+        if (doExt && fs.lstat(extPath).isDir) {
+            if (trashManager.moveDirToTrash(extPath, "ext", trashId, "data") == FileSystem.ERR_OK) movedExt = true
+        }
+
+        if (isActive && uid > 10000) {
+            fs.mkdirSingle(cePath, 0b111_000_000)
+            fs.lchownNoFollow(cePath, uid, uid)
+            if (ceCtx.isNotBlank()) fs.lsetSelinuxContext(cePath, ceCtx)
+            fs.fsyncDir(paths.liveCeRoot)
+
+            fs.mkdirSingle(dePath, 0b111_000_000)
+            fs.lchownNoFollow(dePath, uid, uid)
+            if (deCtx.isNotBlank()) fs.lsetSelinuxContext(dePath, deCtx)
+            fs.fsyncDir(paths.liveDeRoot)
+        }
+
+        val item = if (movedCe || movedDe || movedExt) {
+            val now = clockMs()
+            TrashItem(
+                trashId = trashId,
+                origin = TrashOrigin.RESET_DATA,
+                packageName = safePkg,
+                slotId = safeSlot,
+                displayName = "${slot.name} (reset)",
+                hasCe = movedCe,
+                hasDe = movedDe,
+                hasExt = movedExt,
+                sizeBytes = sizeBytes,
+                createdAtMs = now,
+                expiresAtMs = now + TrashManager.RETENTION_MS
+            ).also { trashManager.writeTrashManifest(it) }
+        } else null
+
+        metadataStore.write(
+            meta.copy(
+                slots = meta.slots.map {
+                    if (it.id == safeSlot) it.copy(
+                        cachedSizeBytes = 0L,
+                        ceInode = if (isActive) fs.lstat(cePath).toInode() else null,
+                        deInode = if (isActive) fs.lstat(dePath).toInode() else null,
+                        extInode = null
+                    ) else it
+                }
+            )
+        )
+        journalStore.clear()
+        if (isActive && wasEnabledBefore) fs.enablePackage(safePkg)
+        EngineResult.Ok(item)
+    }
+
+    /**
+     * Deletes a parked account by moving its vault folders into 7-day Trash.
+     */
+    suspend fun deleteParkedAccount(
+        packageName: String,
+        slotId: String
+    ): EngineResult<TrashItem> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick a valid app.") }
+        val safeSlot = runCatching { Validators.validateSlotId(slotId) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock EngineResult.Err("Delete blocked", reason, "Run the compatibility check first.")
+        }
+
+        recoveryEngine.recoverIfNeeded()
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        if (meta.activeSlotId == safeSlot) {
+            return@withLock EngineResult.Err(
+                "Account is active",
+                "Switch to another account before deleting this one.",
+                "Tap another account first, then delete."
+            )
+        }
+        val slot = meta.slots.firstOrNull { it.id == safeSlot }
+            ?: return@withLock EngineResult.Err("Account not found", "Selected account no longer exists.", "Refresh the list.")
+
+        val trashId = trashManager.newTrashId(clockMs())
+        journalStore.write(
+            JournalEntry(
+                opId = UUID.randomUUID().toString().replace("-", "").take(12),
+                operation = JournalOperation.DELETE_SLOT,
+                packageName = safePkg,
+                fromSlotId = safeSlot,
+                phase = "JOURNALED",
+                wasEnabledBefore = false,
+                trashId = trashId,
+                startedAtMs = clockMs()
+            )
+        )
+
+        val cePath = paths.slotCe(safePkg, safeSlot)
+        val dePath = paths.slotDe(safePkg, safeSlot)
+        val extPath = paths.slotExt(safePkg, safeSlot)
+        val sizeBytes = TreeOps.computeDirSize(fs, cePath) +
+            TreeOps.computeDirSize(fs, dePath) +
+            TreeOps.computeDirSize(fs, extPath)
+
+        val hasCe = fs.lstat(cePath).exists
+        val hasDe = fs.lstat(dePath).exists
+        val hasExt = fs.lstat(extPath).exists
+
+        if (hasCe) {
+            val rc = trashManager.moveDirToTrash(cePath, "ce", trashId, "data")
+            if (rc != FileSystem.ERR_OK) {
+                journalStore.clear()
+                return@withLock EngineResult.Err("Delete failed", fs.errnoName(rc), "No data was removed.", rc)
+            }
+        }
+        if (hasDe) {
+            val rc = trashManager.moveDirToTrash(dePath, "de", trashId, "data")
+            if (rc != FileSystem.ERR_OK) {
+                journalStore.clear()
+                return@withLock EngineResult.Err("Delete failed", fs.errnoName(rc), "Partial move kept safely in Trash.", rc)
+            }
+        }
+        if (hasExt) {
+            trashManager.moveDirToTrash(extPath, "ext", trashId, "data")
+        }
+
+        val now = clockMs()
+        val item = TrashItem(
+            trashId = trashId,
+            origin = TrashOrigin.DELETED_ACCOUNT,
+            packageName = safePkg,
+            slotId = safeSlot,
+            displayName = slot.name,
+            hasCe = hasCe,
+            hasDe = hasDe,
+            hasExt = hasExt,
+            sizeBytes = sizeBytes,
+            createdAtMs = now,
+            expiresAtMs = now + TrashManager.RETENTION_MS
+        )
+        trashManager.writeTrashManifest(item)
+        metadataStore.write(meta.copy(slots = meta.slots.filterNot { it.id == safeSlot }))
+        journalStore.clear()
+        EngineResult.Ok(item)
+    }
+
+    /**
+     * Removes an app from TwinSpace while keeping the chosen [keepSlotId] live.
+     * All other accounts are moved to Trash (never deleted with `rm -rf`).
+     */
+    suspend fun removeAppKeepAccount(
+        packageName: String,
+        keepSlotId: String
+    ): EngineResult<Int> {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick a valid app.") }
+        val safeKeep = runCatching { Validators.validateSlotId(keepSlotId) }
+            .getOrElse { return EngineResult.Err("Invalid account", it.message.orEmpty(), "Pick which account to keep.") }
+
+        // Step 1: if keepSlotId isn't active yet, switch to it using the full safe switch state machine!
+        val preMeta = globalLock.withLock {
+            val gate = probeGateProvider()
+            gate.blockReason()?.let { reason ->
+                return@withLock EngineResult.Err("Remove blocked", reason, "Run the compatibility check first.")
+            }
+            EngineResult.Ok(metadataStore.readOrRebuild(safePkg))
+        }
+        if (preMeta is EngineResult.Err) return preMeta
+        val metaBefore = (preMeta as EngineResult.Ok).value
+            ?: return EngineResult.Err("App not found", "$safePkg is not managed.", "Refresh the list.")
+        if (metaBefore.slots.none { it.id == safeKeep }) {
+            return EngineResult.Err("Account not found", "Chosen account does not exist.", "Pick another account.")
+        }
+
+        if (metaBefore.activeSlotId != safeKeep) {
+            val sw = switchAccount(safePkg, safeKeep, launchAfter = false)
+            if (sw is EngineResult.Err) return sw
+        }
+
+        // Step 2: move every other parked account to Trash, then move app vault folder to Trash.
+        return globalLock.withLock {
+            val meta = metadataStore.readOrRebuild(safePkg)
+                ?: return@withLock EngineResult.Err("App not found", "$safePkg is not managed.", "Refresh the list.")
+            val others = meta.slots.filter { it.id != safeKeep }
+            val now = clockMs()
+            var trashedCount = 0
+
+            journalStore.write(
+                JournalEntry(
+                    opId = UUID.randomUUID().toString().replace("-", "").take(12),
+                    operation = JournalOperation.REMOVE_APP,
+                    packageName = safePkg,
+                    fromSlotId = safeKeep,
+                    phase = "JOURNALED",
+                    wasEnabledBefore = false,
+                    startedAtMs = now
+                )
+            )
+
+            for (slot in others) {
+                val trashId = trashManager.newTrashId(clockMs())
+                val cePath = paths.slotCe(safePkg, slot.id)
+                val dePath = paths.slotDe(safePkg, slot.id)
+                val extPath = paths.slotExt(safePkg, slot.id)
+                val sizeBytes = TreeOps.computeDirSize(fs, cePath) +
+                    TreeOps.computeDirSize(fs, dePath) +
+                    TreeOps.computeDirSize(fs, extPath)
+                val hasCe = fs.lstat(cePath).exists
+                val hasDe = fs.lstat(dePath).exists
+                val hasExt = fs.lstat(extPath).exists
+                if (hasCe) trashManager.moveDirToTrash(cePath, "ce", trashId, "data")
+                if (hasDe) trashManager.moveDirToTrash(dePath, "de", trashId, "data")
+                if (hasExt) trashManager.moveDirToTrash(extPath, "ext", trashId, "data")
+                if (hasCe || hasDe || hasExt) {
+                    trashManager.writeTrashManifest(
+                        TrashItem(
+                            trashId = trashId,
+                            origin = TrashOrigin.REMOVED_APP,
+                            packageName = safePkg,
+                            slotId = slot.id,
+                            displayName = slot.name,
+                            hasCe = hasCe,
+                            hasDe = hasDe,
+                            hasExt = hasExt,
+                            sizeBytes = sizeBytes,
+                            createdAtMs = now,
+                            expiresAtMs = now + TrashManager.RETENTION_MS
+                        )
+                    )
+                    trashedCount++
+                }
+            }
+
+            // Move the app vault metadata folders to Trash (so live app stays completely untouched).
+            val appTrashId = trashManager.newTrashId(clockMs())
+            trashManager.moveDirToTrash(paths.appDirCe(safePkg), "ce", appTrashId, "app_vault")
+            trashManager.moveDirToTrash(paths.appDirDe(safePkg), "de", appTrashId, "app_vault")
+            trashManager.moveDirToTrash(paths.appDirExt(safePkg), "ext", appTrashId, "app_vault")
+
+            journalStore.clear()
+            EngineResult.Ok(trashedCount)
+        }
+    }
+
+    /**
+     * Swaps one directory scope (`ce`, `de`, or `ext`).
+     * Never copies. Never overwrites. Uses `RENAME_EXCHANGE` when both exist & supported.
+     */
+    private fun performScopeSwap(
+        live: String,
+        parkedFrom: String,
+        parkedTo: String,
+        allowExchange: Boolean,
+        uid: Int,
+        ctx: String,
+        onParked: () -> Unit,
+        onActivated: () -> Unit
+    ): Result<Unit> {
+        val liveExists = fs.lstat(live).exists
+        val targetExists = fs.lstat(parkedTo).exists
+
+        if (liveExists && targetExists) {
+            if (allowExchange) {
+                val exRc = fs.renameAt2(live, parkedTo, FileSystem.RENAME_EXCHANGE)
+                if (exRc == FileSystem.ERR_OK) {
+                    // After exchange: `live` now holds target's old data; `parkedTo` now holds from's old data.
+                    crashHook("SWITCH_EXCHANGED_BEFORE_PARK")
+                    // Move `parkedTo` (now holding from's old data) to `parkedFrom` via RENAME_NOREPLACE.
+                    val mvRc = moveNoReplace(parkedTo, parkedFrom)
+                    if (mvRc != FileSystem.ERR_OK) {
+                        // Undo exchange immediately if safe!
+                        fs.renameAt2(live, parkedTo, FileSystem.RENAME_EXCHANGE)
+                        return Result.failure(ErrnoException(mvRc, fs.errnoName(mvRc)))
+                    }
+                    fsyncParentOf(live); fsyncParentOf(parkedFrom)
+                    onParked()
+                    onActivated()
+                    return Result.success(Unit)
+                }
+                if (exRc != FileSystem.ERR_ENOSYS && exRc != FileSystem.ERR_EINVAL) {
+                    // Real filesystem error (e.g. EXDEV) — DO NOT fallback!
+                    return Result.failure(ErrnoException(exRc, fs.errnoName(exRc)))
+                }
+            }
+            // Journaled two-rename path (no RENAME_EXCHANGE kernel support).
+            val parkRc = moveNoReplace(live, parkedFrom)
+            if (parkRc != FileSystem.ERR_OK) {
+                return Result.failure(ErrnoException(parkRc, fs.errnoName(parkRc)))
+            }
+            fsyncParentOf(parkedFrom)
+            onParked()
+            crashHook("SWITCH_TWO_RENAME_AFTER_PARK")
+
+            val actRc = moveNoReplace(parkedTo, live)
+            if (actRc != FileSystem.ERR_OK) {
+                return Result.failure(ErrnoException(actRc, fs.errnoName(actRc)))
+            }
+            fsyncParentOf(live)
+            onActivated()
+            return Result.success(Unit)
+        }
+
+        if (liveExists && !targetExists) {
+            // Park current live data, then create a fresh empty live directory.
+            val parkRc = moveNoReplace(live, parkedFrom)
+            if (parkRc != FileSystem.ERR_OK) {
+                return Result.failure(ErrnoException(parkRc, fs.errnoName(parkRc)))
+            }
+            fsyncParentOf(parkedFrom)
+            onParked()
+
+            val mkRc = fs.mkdirSingle(live, 0b111_000_000)
+            if (mkRc != FileSystem.ERR_OK) {
+                return Result.failure(ErrnoException(mkRc, fs.errnoName(mkRc)))
+            }
+            if (uid > 10000) fs.lchownNoFollow(live, uid, uid)
+            if (ctx.isNotBlank()) fs.lsetSelinuxContext(live, ctx)
+            fsyncParentOf(live)
+            onActivated()
+            return Result.success(Unit)
+        }
+
+        if (!liveExists && targetExists) {
+            // Live was missing (e.g. quarantined empty folder) — activate parked target directly.
+            onParked()
+            val actRc = moveNoReplace(parkedTo, live)
+            if (actRc != FileSystem.ERR_OK) {
+                return Result.failure(ErrnoException(actRc, fs.errnoName(actRc)))
+            }
+            fsyncParentOf(live)
+            onActivated()
+            return Result.success(Unit)
+        }
+
+        // Neither exists: create fresh empty live folder.
+        val mkRc = fs.mkdirSingle(live, 0b111_000_000)
+        if (mkRc == FileSystem.ERR_OK && uid > 10000) {
+            fs.lchownNoFollow(live, uid, uid)
+            if (ctx.isNotBlank()) fs.lsetSelinuxContext(live, ctx)
+            fsyncParentOf(live)
+        }
+        onParked()
+        onActivated()
+        return Result.success(Unit)
+    }
+
+    private fun moveNoReplace(src: String, dst: String): Int {
+        if (fs.lstat(dst).exists) return FileSystem.ERR_EEXIST
+        val rc = fs.renameAt2(src, dst, FileSystem.RENAME_NOREPLACE)
+        if (rc == FileSystem.ERR_ENOSYS || rc == FileSystem.ERR_EINVAL) {
+            return fs.renamePlain(src, dst)
+        }
+        return rc
+    }
+
+    private fun fsyncParentOf(path: String) {
+        val parent = path.substringBeforeLast('/')
+        if (parent.isNotEmpty()) fs.fsyncDir(parent)
+    }
+
+    private fun elapsedMs(startedNs: Long): Long =
+        ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+
+    private fun fail(
+        onStage: (SwitchStage) -> Unit,
+        title: String,
+        detail: String,
+        nextStep: String,
+        errno: Int = 0
+    ): EngineResult.Err {
+        onStage(SwitchStage.FAILED)
+        return EngineResult.Err(title, detail, nextStep, errno)
+    }
+
+    private class ErrnoException(val errno: Int, message: String) : RuntimeException(message)
+}

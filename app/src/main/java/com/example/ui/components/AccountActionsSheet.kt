@@ -1,0 +1,169 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.domain.AccountSlot
+import com.example.ui.theme.Spacing
+import com.example.ui.theme.TwinTheme
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountActionsSheet(
+    appLabel: String,
+    slot: AccountSlot,
+    isActive: Boolean,
+    canMutate: Boolean,
+    onDismiss: () -> Unit,
+    onUpdateAppearance: (name: String, colorKey: String) -> Unit,
+    onDuplicate: () -> Unit,
+    onExportBackup: () -> Unit,
+    onAddShortcut: () -> Unit,
+    onReset: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editing by remember { mutableStateOf(false) }
+    var draftName by remember(slot.name) { mutableStateOf(slot.name) }
+    var draftColor by remember(slot.colorKey) { mutableStateOf(slot.colorKey) }
+    val c = TwinTheme.colors
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = c.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.xl)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AccountAvatar(name = slot.name, colorKey = slot.colorKey, size = 40.dp)
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = slot.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = c.labelPrimary
+                    )
+                    Text(
+                        text = if (isActive) "$appLabel · Active" else appLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isActive) c.success else c.labelSecondary
+                    )
+                }
+            }
+
+            if (editing) {
+                Column(modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)) {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { if (it.length <= 28) draftName = it },
+                        label = { Text("Account name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(Spacing.sm))
+                    ColorPickerRow(
+                        selectedKey = draftColor,
+                        onSelect = { draftColor = it }
+                    )
+                    Spacer(Modifier.height(Spacing.md))
+                    PrimaryButton(
+                        text = "Save changes",
+                        onClick = {
+                            onUpdateAppearance(draftName.trim().ifEmpty { slot.name }, draftColor)
+                            onDismiss()
+                        },
+                        testTag = "save_account_appearance"
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(Spacing.xs))
+                GroupedRow(
+                    title = "Rename & color",
+                    leading = { Icon(Icons.Rounded.Edit, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                    onClick = { editing = true },
+                    testTag = "action_rename_account"
+                )
+                HairlineDivider(startIndent = 54.dp)
+                GroupedRow(
+                    title = "Duplicate account",
+                    subtitle = if (canMutate) "Copy into a new account slot" else "Requires compatibility check",
+                    leading = { Icon(Icons.Rounded.ContentCopy, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                    onClick = if (canMutate) ({ onDismiss(); onDuplicate() }) else null,
+                    testTag = "action_duplicate_account"
+                )
+                HairlineDivider(startIndent = 54.dp)
+                GroupedRow(
+                    title = "Export encrypted backup",
+                    subtitle = "Save a password-protected archive",
+                    leading = { Icon(Icons.Rounded.Backup, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                    onClick = { onDismiss(); onExportBackup() },
+                    testTag = "action_backup_account"
+                )
+                HairlineDivider(startIndent = 54.dp)
+                GroupedRow(
+                    title = "Add home shortcut",
+                    subtitle = "Switch straight to ${slot.name}",
+                    leading = { Icon(Icons.Rounded.PushPin, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
+                    onClick = { onDismiss(); onAddShortcut() },
+                    testTag = "action_shortcut_account"
+                )
+                HairlineDivider(startIndent = 54.dp)
+                GroupedRow(
+                    title = "Reset account data",
+                    subtitle = "Moves data to Trash without erasing shared keys",
+                    titleColor = c.warning,
+                    leading = { Icon(Icons.Rounded.RestartAlt, null, tint = c.warning, modifier = Modifier.size(22.dp)) },
+                    onClick = if (canMutate) ({ onDismiss(); onReset() }) else null,
+                    testTag = "action_reset_account"
+                )
+                if (!isActive) {
+                    HairlineDivider(startIndent = 54.dp)
+                    GroupedRow(
+                        title = "Move to Trash",
+                        subtitle = "Kept for 7 days so you can undo",
+                        titleColor = c.danger,
+                        leading = { Icon(Icons.Rounded.DeleteOutline, null, tint = c.danger, modifier = Modifier.size(22.dp)) },
+                        onClick = if (canMutate) ({ onDismiss(); onDelete() }) else null,
+                        testTag = "action_delete_account"
+                    )
+                }
+            }
+        }
+    }
+}

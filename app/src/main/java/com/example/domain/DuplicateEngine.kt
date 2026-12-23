@@ -1,0 +1,270 @@
+package com.example.domain
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+/**
+ * Duplicates an account into a new slot using `.part` staging:
+ * 1. Check free space (source bytes * 1.15 + 32 MB margin)
+ * 2. Copy CE, DE, (optional EXT) with real progress and cooperative cancel
+ * 3. Verify file count, total bytes, and SHA-256 tree hash match source
+ * 4. Atomically rename `.part` → final slot dir (`RENAME_NOREPLACE`)
+ * 5. Save metadata atomically and clear journal
+ *
+ * This is the only everyday copy operation in TwinSpace.
+ */
+class DuplicateEngine(
+    private val fs: FileSystem,
+    private val paths: VaultPaths,
+    private val globalLock: Mutex,
+    private val journalStore: JournalStore,
+    private val metadataStore: MetadataStore,
+    private val recoveryEngine: RecoveryEngine,
+    private val probeGateProvider: () -> ProbeGateState,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val crashHook: (stage: String) -> Unit = {}
+) {
+    suspend fun duplicateAccount(
+        packageName: String,
+        sourceSlotId: String,
+        newName: String,
+        colorKey: String,
+        includeExternal: Boolean,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (VaultProgress) -> Unit = {}
+    ): EngineResult<AccountSlot> = globalLock.withLock {
+        val safePkg = runCatching { Validators.validatePackageName(packageName) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick a valid app.") }
+        val srcId = runCatching { Validators.validateSlotId(sourceSlotId) }
+            .getOrElse { return@withLock EngineResult.Err("Invalid account", it.message.orEmpty(), "Refresh the list.") }
+
+        val gate = probeGateProvider()
+        gate.blockReason()?.let { reason ->
+            return@withLock EngineResult.Err("Duplicate blocked", reason, "Run the compatibility check first.")
+        }
+
+        recoveryEngine.recoverIfNeeded()
+
+        val meta = metadataStore.readOrRebuild(safePkg)
+            ?: return@withLock EngineResult.Err("App not found", "$safePkg metadata is missing.", "Refresh the list.")
+        val srcSlot = meta.slots.firstOrNull { it.id == srcId }
+            ?: return@withLock EngineResult.Err("Account not found", "Source account no longer exists.", "Refresh the list.")
+
+        val isSourceActive = meta.activeSlotId == srcId
+        val allowExt = includeExternal && gate.canIsolateExternal
+        val srcCe = if (isSourceActive) paths.liveCe(safePkg) else paths.slotCe(safePkg, srcId)
+        val srcDe = if (isSourceActive) paths.liveDe(safePkg) else paths.slotDe(safePkg, srcId)
+        val srcExt = if (isSourceActive) paths.liveExt(safePkg) else paths.slotExt(safePkg, srcId)
+
+        val wasEnabledBefore = if (isSourceActive) fs.isPackageEnabled(safePkg) else false
+        if (isSourceActive) {
+            if (wasEnabledBefore) fs.disablePackage(safePkg)
+            fs.forceStopPackage(safePkg)
+        }
+
+        val ceSrcExists = fs.lstat(srcCe).isDir
+        val deSrcExists = fs.lstat(srcDe).isDir
+        val extSrcExists = allowExt && fs.lstat(srcExt).isDir
+
+        // Preflight free space check.
+        val (ceFiles, ceBytes) = if (ceSrcExists) TreeOps.countFilesAndBytes(fs, srcCe, excludeTopLevelCaches = true) else (0 to 0L)
+        val (deFiles, deBytes) = if (deSrcExists) TreeOps.countFilesAndBytes(fs, srcDe, excludeTopLevelCaches = true) else (0 to 0L)
+        val (extFiles, extBytes) = if (extSrcExists) TreeOps.countFilesAndBytes(fs, srcExt, excludeTopLevelCaches = true) else (0 to 0L)
+
+        val totalFiles = ceFiles + deFiles + extFiles
+        val totalBytes = ceBytes + deBytes + extBytes
+        val requiredBytes = (totalBytes * 115L / 100L) + (32L * 1024L * 1024L)
+        val statFs = fs.statFs(paths.ceVault)
+        if (statFs.errno == FileSystem.ERR_OK && statFs.freeBytes < requiredBytes) {
+            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            val freeMb = statFs.freeBytes / (1024L * 1024L)
+            val needMb = requiredBytes / (1024L * 1024L)
+            return@withLock EngineResult.Err(
+                title = "Not enough storage",
+                detail = "Need about ${needMb} MB free, but only ${freeMb} MB is available.",
+                nextStep = "Free up space and try duplicating again.",
+                errno = FileSystem.ERR_ENOSPC
+            )
+        }
+
+        val newSlotId = "slot_" + UUID.randomUUID().toString().replace("-", "").lowercase().take(10)
+        val cePart = paths.slotCePart(safePkg, newSlotId)
+        val dePart = paths.slotDePart(safePkg, newSlotId)
+        val extPart = paths.slotExtPart(safePkg, newSlotId)
+        val ceFinal = paths.slotCe(safePkg, newSlotId)
+        val deFinal = paths.slotDe(safePkg, newSlotId)
+        val extFinal = paths.slotExt(safePkg, newSlotId)
+
+        // Never overwrite an existing final directory.
+        if (fs.lstat(ceFinal).exists || fs.lstat(deFinal).exists || fs.lstat(extFinal).exists) {
+            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            return@withLock EngineResult.Err("Destination exists", "Unexpected slot collision.", "Try again.")
+        }
+
+        val journal = JournalEntry(
+            opId = UUID.randomUUID().toString().replace("-", "").take(12),
+            operation = JournalOperation.DUPLICATE,
+            packageName = safePkg,
+            fromSlotId = srcId,
+            toSlotId = newSlotId,
+            phase = "COPYING",
+            wasEnabledBefore = wasEnabledBefore,
+            swapExt = extSrcExists,
+            startedAtMs = clockMs()
+        )
+        journalStore.write(journal)
+        crashHook("DUPLICATE_JOURNALED")
+
+        fun cleanupParts() {
+            if (fs.lstat(cePart).exists) TreeOps.purgeTrashOrPart(fs, cePart, paths)
+            if (fs.lstat(dePart).exists) TreeOps.purgeTrashOrPart(fs, dePart, paths)
+            if (fs.lstat(extPart).exists) TreeOps.purgeTrashOrPart(fs, extPart, paths)
+        }
+
+        try {
+            var copiedFilesBase = 0
+            var copiedBytesBase = 0L
+
+            fun checkCancel() {
+                if (isCancelled()) throw CancellationException("Duplicate cancelled by user")
+            }
+
+            if (ceSrcExists) {
+                onProgress(VaultProgress("Copying app data…", copiedFilesBase, totalFiles, copiedBytesBase, totalBytes))
+                val res = TreeOps.copyTreeNoFollow(
+                    fs, srcCe, cePart,
+                    excludeTopLevelCaches = true,
+                    onProgress = { f, b ->
+                        onProgress(VaultProgress("Copying app data…", copiedFilesBase + f, totalFiles, copiedBytesBase + b, totalBytes))
+                    },
+                    checkCancelled = ::checkCancel
+                )
+                val (f, b) = res.getOrThrow()
+                copiedFilesBase += f
+                copiedBytesBase += b
+            }
+            crashHook("DUPLICATE_CE_COPIED")
+
+            if (deSrcExists) {
+                onProgress(VaultProgress("Copying protected data…", copiedFilesBase, totalFiles, copiedBytesBase, totalBytes))
+                val res = TreeOps.copyTreeNoFollow(
+                    fs, srcDe, dePart,
+                    excludeTopLevelCaches = true,
+                    onProgress = { f, b ->
+                        onProgress(VaultProgress("Copying protected data…", copiedFilesBase + f, totalFiles, copiedBytesBase + b, totalBytes))
+                    },
+                    checkCancelled = ::checkCancel
+                )
+                val (f, b) = res.getOrThrow()
+                copiedFilesBase += f
+                copiedBytesBase += b
+            }
+            crashHook("DUPLICATE_DE_COPIED")
+
+            if (extSrcExists) {
+                onProgress(VaultProgress("Copying external files…", copiedFilesBase, totalFiles, copiedBytesBase, totalBytes))
+                val res = TreeOps.copyTreeNoFollow(
+                    fs, srcExt, extPart,
+                    excludeTopLevelCaches = true,
+                    onProgress = { f, b ->
+                        onProgress(VaultProgress("Copying external files…", copiedFilesBase + f, totalFiles, copiedBytesBase + b, totalBytes))
+                    },
+                    checkCancelled = ::checkCancel
+                )
+                res.getOrThrow()
+            }
+
+            // Re-enable source immediately after copy finishes (verification reads parked .part & source).
+            onProgress(VaultProgress("Verifying copy…", totalFiles, totalFiles, totalBytes, totalBytes))
+            if (ceSrcExists) {
+                val (pf, pb) = TreeOps.countFilesAndBytes(fs, cePart)
+                check(pf == ceFiles && pb == ceBytes) { "CE copy size mismatch ($pf/$pb vs $ceFiles/$ceBytes)" }
+                check(TreeOps.computeTreeSha256(fs, srcCe, true) == TreeOps.computeTreeSha256(fs, cePart)) {
+                    "CE copy hash verification failed"
+                }
+            }
+            if (deSrcExists) {
+                val (pf, pb) = TreeOps.countFilesAndBytes(fs, dePart)
+                check(pf == deFiles && pb == deBytes) { "DE copy size mismatch ($pf/$pb vs $deFiles/$deBytes)" }
+                check(TreeOps.computeTreeSha256(fs, srcDe, true) == TreeOps.computeTreeSha256(fs, dePart)) {
+                    "DE copy hash verification failed"
+                }
+            }
+            if (extSrcExists) {
+                val (pf, pb) = TreeOps.countFilesAndBytes(fs, extPart)
+                check(pf == extFiles && pb == extBytes) { "External copy size mismatch ($pf/$pb vs $extFiles/$extBytes)" }
+            }
+            crashHook("DUPLICATE_VERIFIED")
+
+            if (ceSrcExists) {
+                fs.mkdirsNoFollow(paths.slotsDirCe(safePkg))
+                val rc = moveNoReplace(cePart, ceFinal)
+                check(rc == FileSystem.ERR_OK) { "Finalize CE rename failed: ${fs.errnoName(rc)}" }
+                fs.fsyncDir(paths.slotsDirCe(safePkg))
+            }
+            if (deSrcExists) {
+                fs.mkdirsNoFollow(paths.slotsDirDe(safePkg))
+                val rc = moveNoReplace(dePart, deFinal)
+                check(rc == FileSystem.ERR_OK) { "Finalize DE rename failed: ${fs.errnoName(rc)}" }
+                fs.fsyncDir(paths.slotsDirDe(safePkg))
+            }
+            if (extSrcExists) {
+                fs.mkdirsNoFollow(paths.slotsDirExt(safePkg))
+                val rc = moveNoReplace(extPart, extFinal)
+                check(rc == FileSystem.ERR_OK) { "Finalize EXT rename failed: ${fs.errnoName(rc)}" }
+                fs.fsyncDir(paths.slotsDirExt(safePkg))
+            }
+            crashHook("DUPLICATE_RENAMED")
+
+            val now = clockMs()
+            val newSlot = AccountSlot(
+                id = newSlotId,
+                name = Validators.sanitizeDisplayName(newName, "${srcSlot.name} Copy"),
+                colorKey = AccountColor.fromKey(colorKey).key,
+                isActive = false,
+                includeExternal = allowExt,
+                lastKnownUid = srcSlot.lastKnownUid,
+                lastCeContext = srcSlot.lastCeContext,
+                lastDeContext = srcSlot.lastDeContext,
+                lastExtContext = if (allowExt) srcSlot.lastExtContext else "",
+                ceInode = fs.lstat(ceFinal).toInode(),
+                deInode = fs.lstat(deFinal).toInode(),
+                extInode = if (extSrcExists) fs.lstat(extFinal).toInode() else null,
+                cachedSizeBytes = totalBytes,
+                createdAtMs = now,
+                lastUsedAtMs = now
+            )
+            metadataStore.write(meta.copy(slots = meta.slots + newSlot))
+            journalStore.clear()
+            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            EngineResult.Ok(newSlot)
+        } catch (ce: CancellationException) {
+            cleanupParts()
+            journalStore.clear()
+            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            throw ce
+        } catch (sc: SimulatedCrashException) {
+            throw sc
+        } catch (t: Throwable) {
+            cleanupParts()
+            journalStore.clear()
+            if (isSourceActive && wasEnabledBefore) fs.enablePackage(safePkg)
+            EngineResult.Err(
+                title = "Duplicate failed",
+                detail = t.message ?: "Could not copy account data.",
+                nextStep = "No existing account was changed."
+            )
+        }
+    }
+
+    private fun moveNoReplace(src: String, dst: String): Int {
+        if (fs.lstat(dst).exists) return FileSystem.ERR_EEXIST
+        val rc = fs.renameAt2(src, dst, FileSystem.RENAME_NOREPLACE)
+        if (rc == FileSystem.ERR_ENOSYS || rc == FileSystem.ERR_EINVAL) {
+            return fs.renamePlain(src, dst)
+        }
+        return rc
+    }
+}
