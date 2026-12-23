@@ -77,6 +77,7 @@ data class AppPrivacyUi(
 
 data class TwinSpaceUiState(
     val isInitializing: Boolean = true,
+    val preferencesLoaded: Boolean = false,
     val isRefreshing: Boolean = false,
     val rootGranted: Boolean = false,
     val rootProvider: String = "",
@@ -132,9 +133,10 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
                 _uiState.update { state ->
-                    val shouldLock = state.isInitializing && prefs.biometricLockEnabled
+                    val shouldLock = !state.preferencesLoaded && prefs.biometricLockEnabled
                     state.copy(
                         preferences = prefs,
+                        preferencesLoaded = true,
                         lockedByBiometric = if (shouldLock) true else state.lockedByBiometric
                     )
                 }
@@ -162,23 +164,34 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
                 )
             }
-            val rootOk = AdvancedAppTools.isRootAvailable()
-            val provider = if (rootOk) RootClient.detectProviderViaLibsu() else ""
-            _uiState.update { it.copy(rootGranted = rootOk, rootProvider = provider) }
+            try {
+                val rootOk = AdvancedAppTools.isRootAvailable()
+                val provider = if (rootOk) RootClient.detectProviderViaLibsu() else ""
+                _uiState.update { it.copy(rootGranted = rootOk, rootProvider = provider) }
 
-            if (rootOk) {
-                val bundle = TwinSpaceEngineProvider.acquire(appContext)
-                if (bundle != null) {
-                    val rec = bundle.switchMachine.recover()
-                    if (rec is EngineResult.Ok && rec.value.didRecover) {
-                        _uiState.update { it.copy(recoveryBanner = rec.value.summary) }
-                        AdvancedAppTools.record("Recovery", true, rec.value.summary)
+                if (rootOk) {
+                    val bundle = TwinSpaceEngineProvider.acquire(appContext)
+                    if (bundle != null) {
+                        val rec = bundle.switchMachine.recover()
+                        if (rec is EngineResult.Ok && rec.value.didRecover) {
+                            _uiState.update { it.copy(recoveryBanner = rec.value.summary) }
+                            AdvancedAppTools.record("Recovery", true, rec.value.summary)
+                        }
+                        refreshAllInternal(bundle, refreshSizesInBackground = true)
                     }
-                    refreshAllInternal(bundle, refreshSizesInBackground = true)
                 }
+                loadInstalledAppsInternal()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AdvancedAppTools.record(
+                    "Startup",
+                    false,
+                    t.message ?: t::class.simpleName.orEmpty()
+                )
+            } finally {
+                _uiState.update { it.copy(isInitializing = false) }
             }
-            loadInstalledAppsInternal()
-            _uiState.update { it.copy(isInitializing = false) }
         }
     }
 
@@ -189,10 +202,16 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val provider = res.getOrDefault("Root")
                 _uiState.update { it.copy(rootGranted = true, rootProvider = provider) }
                 _events.emit(UiEvent.ConfirmHaptic)
-                val bundle = TwinSpaceEngineProvider.acquire(appContext)
-                if (bundle != null) {
-                    bundle.switchMachine.recover()
-                    refreshAllInternal(bundle, refreshSizesInBackground = true)
+                try {
+                    val bundle = TwinSpaceEngineProvider.acquire(appContext)
+                    if (bundle != null) {
+                        bundle.switchMachine.recover()
+                        refreshAllInternal(bundle, refreshSizesInBackground = true)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    AdvancedAppTools.record("Root init", false, t.message ?: t::class.simpleName.orEmpty())
                 }
                 _events.emit(UiEvent.Message("Root access granted"))
             } else {
@@ -220,12 +239,19 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
                 )
             }
-            val bundle = TwinSpaceEngineProvider.acquire(appContext)
-            if (bundle != null) {
-                refreshAllInternal(bundle, refreshSizesInBackground = true)
+            try {
+                val bundle = TwinSpaceEngineProvider.acquire(appContext)
+                if (bundle != null) {
+                    refreshAllInternal(bundle, refreshSizesInBackground = true)
+                }
+                loadInstalledAppsInternal()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AdvancedAppTools.record("Refresh", false, t.message ?: t::class.simpleName.orEmpty())
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
             }
-            loadInstalledAppsInternal()
-            _uiState.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -388,21 +414,42 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 return@launch
             }
-            val service = serviceRes.getOrThrow()
-            val provider = RootClient.detectProviderViaLibsu()
-            val report = CompatibilityProbe.runFullProbe(appContext, service, provider)
-            val gate = CompatibilityProbe.loadProbeGate(appContext)
-            AdvancedAppTools.record("Compatibility probe", report.allPairsPassed, "ce=${gate.cePassed} de=${gate.dePassed} ext=${gate.extPassed}")
-            _uiState.update {
-                it.copy(
-                    isProbing = false,
-                    rootGranted = true,
-                    rootProvider = provider,
-                    probeReport = report,
-                    probeGate = gate
+            try {
+                val service = serviceRes.getOrThrow()
+                val provider = RootClient.detectProviderViaLibsu()
+                val report = CompatibilityProbe.runFullProbe(appContext, service, provider)
+                val gate = CompatibilityProbe.loadProbeGate(appContext)
+                AdvancedAppTools.record(
+                    "Compatibility probe",
+                    report.allPairsPassed,
+                    "ce=${gate.cePassed} de=${gate.dePassed} ext=${gate.extPassed}"
+                )
+                _uiState.update {
+                    it.copy(
+                        isProbing = false,
+                        rootGranted = true,
+                        rootProvider = provider,
+                        probeReport = report,
+                        probeGate = gate
+                    )
+                }
+                _events.emit(if (report.allPairsPassed) UiEvent.ConfirmHaptic else UiEvent.RejectHaptic)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isProbing = false) }
+                AdvancedAppTools.record("Compatibility probe", false, t.message ?: t::class.simpleName.orEmpty())
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(
+                    UiEvent.Error(
+                        AppErrorUi(
+                            title = "Compatibility probe failed",
+                            detail = t.message ?: t::class.simpleName ?: "Unexpected root helper error.",
+                            nextStep = "Ensure root access is granted and try running the probe again."
+                        )
+                    )
                 )
             }
-            _events.emit(if (report.allPairsPassed) UiEvent.ConfirmHaptic else UiEvent.RejectHaptic)
         }
     }
 

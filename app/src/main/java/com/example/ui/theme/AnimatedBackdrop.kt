@@ -109,7 +109,7 @@ fun AnimatedBackdrop(
             .fillMaxSize()
             .drawBehind {
                 drawRect(bg)
-                if (style == BackdropStyle.NONE) return@drawBehind
+                if (style == BackdropStyle.NONE || size.width <= 1f || size.height <= 1f) return@drawBehind
                 val t = timeState.floatValue
                 when (style) {
                     BackdropStyle.AURORA -> drawAurora(t, c1, c2, c3, dark)
