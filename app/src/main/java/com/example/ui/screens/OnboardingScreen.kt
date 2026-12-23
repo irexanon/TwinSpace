@@ -273,6 +273,12 @@ fun OnboardingScreen(
                                         subtitle = stringResource(R.string.limit_account_manager),
                                         maxSubtitleLines = 8
                                     )
+                                    HairlineDivider()
+                                    GroupedRow(
+                                        title = "Keep TwinSpace installed",
+                                        subtitle = stringResource(R.string.limit_keep_twinspace),
+                                        maxSubtitleLines = 8
+                                    )
                                 }
                             }
                             else -> {

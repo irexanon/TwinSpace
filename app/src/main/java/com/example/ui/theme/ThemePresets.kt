@@ -155,7 +155,7 @@ object TwinThemePresets {
                 headerEnd = 0xFFFF6F00
             ),
             light = ThemePalette(
-                primary = 0xFFD84315,
+                primary = 0xFFBF360C,
                 secondary = 0xFFB26A00,
                 tertiary = 0xFFC2185B,
                 background = 0xFFFFF4EF,
@@ -235,8 +235,16 @@ object TwinThemePresets {
     fun byId(id: String): TwinThemePreset = all.firstOrNull { it.id == id } ?: all.first()
 }
 
-private fun readableOn(c: Color): Color =
-    if (c.luminance() > 0.48f) Color(0xFF111118) else Color.White
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val l1 = maxOf(fg.luminance(), bg.luminance())
+    val l2 = minOf(fg.luminance(), bg.luminance())
+    return (l1 + 0.05f) / (l2 + 0.05f)
+}
+
+private fun readableOn(c: Color): Color {
+    val darkInk = Color(0xFF0B1220)
+    return if (contrastRatio(darkInk, c) >= contrastRatio(Color.White, c)) darkInk else Color.White
+}
 
 fun ThemePalette.toM3ColorScheme(): ColorScheme {
     val p = Color(primary)

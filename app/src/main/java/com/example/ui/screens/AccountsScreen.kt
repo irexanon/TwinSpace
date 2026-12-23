@@ -60,7 +60,6 @@ import com.example.R
 import com.example.data.SizeCacheStore
 import com.example.domain.AccountSlot
 import com.example.domain.ManagedAppRecord
-import com.example.domain.MigrationState
 import com.example.domain.ProbeGateState
 import com.example.ui.components.AccountAvatar
 import com.example.ui.components.AppIconView
@@ -87,7 +86,7 @@ fun AccountsScreen(
     rootGranted: Boolean,
     legacyComExampleInstalled: Boolean,
     probeGate: ProbeGateState,
-    migrationState: MigrationState,
+    rootServiceError: String? = null,
     recoveryBanner: String?,
     recoveryNeeded: RecoveryNeededUi? = null,
     managedApps: List<ManagedAppRecord>,
@@ -97,9 +96,9 @@ fun AccountsScreen(
     sharedTransitionScope: SharedTransitionScope?,
     animatedContentScope: AnimatedContentScope?,
     onRequestRoot: () -> Unit,
+    onRetryBootstrap: () -> Unit = {},
     onOpenAppearance: () -> Unit,
     onOpenProbe: () -> Unit,
-    onOpenMigration: () -> Unit,
     onDismissRecovery: () -> Unit,
     onCopyDiagnosticReport: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
@@ -176,15 +175,15 @@ fun AccountsScreen(
             }
         }
 
-        if (migrationState.legacyVaultPresent && !migrationState.completed) {
-            item(key = "banner_migration") {
+        if (!rootServiceError.isNullOrBlank() && !isLoading) {
+            item(key = "banner_root_service_error") {
                 StatusBanner(
-                    title = stringResource(R.string.banner_migration_title),
-                    body = stringResource(R.string.banner_migration_body),
-                    tone = BannerTone.INFO,
-                    actionLabel = stringResource(R.string.banner_migration_action),
-                    onAction = onOpenMigration,
-                    testTag = "banner_migration",
+                    title = "Could not load accounts",
+                    body = rootServiceError,
+                    tone = BannerTone.WARNING,
+                    actionLabel = "Retry",
+                    onAction = onRetryBootstrap,
+                    testTag = "banner_root_service_error",
                     modifier = Modifier.padding(horizontal = Spacing.md)
                 )
             }

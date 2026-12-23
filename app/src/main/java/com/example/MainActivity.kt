@@ -94,7 +94,6 @@ import com.example.ui.screens.AppDetailScreen
 import com.example.ui.screens.AppearanceScreen
 import com.example.ui.screens.BackupsScreen
 import com.example.ui.screens.DiagnosticsScreen
-import com.example.ui.screens.MigrationSheet
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProbeScreen
 import com.example.ui.screens.SettingsScreen
@@ -261,7 +260,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     var deleteTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
     var removeAppTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
     var privacyTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
-    var showMigrationSheet by remember { mutableStateOf(false) }
     var errorDialog by remember { mutableStateOf<AppErrorUi?>(null) }
 
     // SAF encrypted backup export/restore state
@@ -438,7 +436,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         rootGranted = state.rootGranted,
                                         legacyComExampleInstalled = state.legacyComExampleInstalled,
                                         probeGate = state.probeGate,
-                                        migrationState = state.migrationState,
+                                        rootServiceError = state.rootServiceError,
                                         recoveryBanner = state.recoveryBanner,
                                         recoveryNeeded = state.recoveryNeeded,
                                         managedApps = state.managedApps,
@@ -448,6 +446,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         sharedTransitionScope = this@SharedTransitionLayout,
                                         animatedContentScope = this@AnimatedContent,
                                         onRequestRoot = viewModel::requestRootAccess,
+                                        onRetryBootstrap = viewModel::bootstrap,
                                         onOpenAppearance = {
                                             appearanceReturnToSettings = false
                                             subRoute = SubRoute.Appearance
@@ -456,7 +455,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                             probeReturnRoute = SubRoute.None
                                             subRoute = SubRoute.Probe
                                         },
-                                        onOpenMigration = { showMigrationSheet = true },
                                         onDismissRecovery = viewModel::dismissRecoveryBanner,
                                         onCopyDiagnosticReport = { reportText ->
                                             val cm = view.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -496,7 +494,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         probeGate = state.probeGate,
                                         trashCount = state.trashItems.size,
                                         trashBytes = state.trashTotalBytes,
-                                        migrationState = state.migrationState,
                                         onBack = { subRoute = SubRoute.None },
                                         onSelectTheme = viewModel::setThemeMode,
                                         onOpenAppearance = {
@@ -508,7 +505,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         onToggleIsolateExt = viewModel::setIsolateExternal,
                                         onOpenBackups = { subRoute = SubRoute.Backups },
                                         onOpenTrash = { subRoute = SubRoute.Trash },
-                                        onOpenMigration = { showMigrationSheet = true },
                                         onOpenDiagnostics = { subRoute = SubRoute.Diagnostics },
                                         onOpenAdvanced = { subRoute = SubRoute.Advanced },
                                         onOpenAbout = { subRoute = SubRoute.About }
@@ -739,15 +735,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
             onClearCache = { viewModel.clearAppCache(app.packageName) },
             onToggleNetwork = { blocked -> viewModel.toggleNetworkBlock(app, blocked) },
             onSetAppOp = { op, restricted -> viewModel.setAppOp(app.packageName, op, restricted) }
-        )
-    }
-
-    if (showMigrationSheet) {
-        MigrationSheet(
-            state = state.migrationState,
-            canMutate = state.probeGate.canMutateAccounts,
-            onDismiss = { showMigrationSheet = false },
-            onStartMigration = viewModel::runManualMigration
         )
     }
 
