@@ -27,15 +27,19 @@ object RootClient {
     @Volatile
     private var activeService: ITwinSpaceRoot? = null
 
-    private fun ensureShellConfigured() {
+    fun ensureShellConfigured() {
         if (!configured) {
             synchronized(this) {
                 if (!configured) {
-                    Shell.setDefaultBuilder(
-                        Shell.Builder.create()
-                            .setFlags(Shell.FLAG_REDIRECT_STDERR)
-                            .setTimeout(15L)
-                    )
+                    if (Shell.getCachedShell() == null) {
+                        runCatching {
+                            Shell.setDefaultBuilder(
+                                Shell.Builder.create()
+                                    .setFlags(Shell.FLAG_MOUNT_MASTER or Shell.FLAG_REDIRECT_STDERR)
+                                    .setTimeout(15L)
+                            )
+                        }
+                    }
                     configured = true
                 }
             }
@@ -112,16 +116,18 @@ object RootClient {
     }
 
     suspend fun detectProviderViaLibsu(): String = withContext(Dispatchers.IO) {
-        ensureShellConfigured()
-        val shell = Shell.getShell()
-        if (!shell.isRoot) return@withContext "No root"
-        val out = Shell.cmd(
-            "VER=\$(su -v 2>/dev/null || echo unknown)",
-            "if [ -d /data/adb/ksu ]; then echo \"KernelSU|\$VER\"",
-            "elif [ -d /data/adb/ap ]; then echo \"APatch|\$VER\"",
-            "elif [ -d /data/adb/magisk ] || command -v magisk >/dev/null 2>&1; then echo \"Magisk|\$VER\"",
-            "else echo \"Generic su|\$VER\"; fi"
-        ).exec().out.firstOrNull().orEmpty()
-        out.ifBlank { "Root (unknown provider)" }
+        runCatching {
+            ensureShellConfigured()
+            val shell = Shell.getShell()
+            if (!shell.isRoot) return@runCatching "No root"
+            val out = Shell.cmd(
+                "VER=\$(su -v 2>/dev/null || echo unknown)",
+                "if [ -d /data/adb/ksu ]; then echo \"KernelSU|\$VER\"",
+                "elif [ -d /data/adb/ap ]; then echo \"APatch|\$VER\"",
+                "elif [ -d /data/adb/magisk ] || command -v magisk >/dev/null 2>&1; then echo \"Magisk|\$VER\"",
+                "else echo \"Generic su|\$VER\"; fi"
+            ).exec().out.firstOrNull().orEmpty()
+            out.ifBlank { "Root (unknown provider)" }
+        }.getOrDefault("Root")
     }
 }

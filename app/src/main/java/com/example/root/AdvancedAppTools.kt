@@ -57,11 +57,15 @@ object AdvancedAppTools {
     }
 
     suspend fun isRootAvailable(): Boolean = withContext(Dispatchers.IO) {
-        runCatching { Shell.getShell().isRoot }.getOrDefault(false)
+        runCatching {
+            RootClient.ensureShellConfigured()
+            Shell.getShell().isRoot
+        }.getOrDefault(false)
     }
 
     suspend fun requestRoot(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            RootClient.ensureShellConfigured()
             val shell = Shell.getShell()
             if (!shell.isRoot) {
                 record("Root access check", false, "Permission denied")

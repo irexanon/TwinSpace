@@ -299,8 +299,15 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
         }
     }
 
+    if (!state.preferencesLoaded) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedBackdrop(style = visuals.backdropStyle)
+        }
+        return
+    }
+
     // Show onboarding before first use (allows opening Probe right inside onboarding!).
-    if (!state.preferences.onboardingCompleted && !state.isInitializing) {
+    if (!state.preferences.onboardingCompleted) {
         if (showProbeDuringOnboarding) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedBackdrop(style = visuals.backdropStyle)

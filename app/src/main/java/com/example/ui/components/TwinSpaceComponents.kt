@@ -121,6 +121,7 @@ fun TwinHeroHeader(
             .clip(shape)
             .background(visuals.headerBrush)
             .drawBehind {
+                if (size.width <= 1f || size.height <= 1f) return@drawBehind
                 // Soft ambient specular sheen in the upper-right for depth
                 drawCircle(
                     brush = Brush.radialGradient(
