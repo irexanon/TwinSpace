@@ -39,26 +39,31 @@ object CompatibilityProbe {
     private val CANDIDATE_PAIRS = listOf(
         CandidatePair(
             key = "ce",
-            title = "CE data (/data/user/0 ↔ ${VaultPaths.DEFAULT.ceVault})",
+            title = "CE data (${VaultPaths.DEFAULT.liveCeRoot} ↔ ${VaultPaths.DEFAULT.ceVault})",
             appParent = VaultPaths.DEFAULT.liveCeRoot,
             vaultParent = VaultPaths.DEFAULT.ceVault,
             chmodVaultPrivate = true
         ),
         CandidatePair(
             key = "de",
-            title = "DE data (/data/user_de/0 ↔ /data/misc_de/0/twinspace)",
-            appParent = "/data/user_de/0",
-            vaultParent = "/data/misc_de/0/twinspace",
+            title = "DE data (${VaultPaths.DEFAULT.liveDeRoot} ↔ ${VaultPaths.DEFAULT.deVault})",
+            appParent = VaultPaths.DEFAULT.liveDeRoot,
+            vaultParent = VaultPaths.DEFAULT.deVault,
             chmodVaultPrivate = true
         ),
         CandidatePair(
             key = "ext",
-            title = "External (/data/media/0/Android/data ↔ /data/media/0/.twinspace)",
-            appParent = "/data/media/0/Android/data",
-            vaultParent = "/data/media/0/.twinspace",
+            title = "External (${VaultPaths.DEFAULT.liveExtRoot} ↔ ${VaultPaths.DEFAULT.extVault})",
+            appParent = VaultPaths.DEFAULT.liveExtRoot,
+            vaultParent = VaultPaths.DEFAULT.extVault,
             chmodVaultPrivate = true
         )
     )
+
+    private fun ensureAppNoBackupParents(context: Context) {
+        runCatching { context.noBackupFilesDir.mkdirs() }
+        runCatching { context.createDeviceProtectedStorageContext().noBackupFilesDir.mkdirs() }
+    }
 
     private const val PERSIST_FILE_NAME = "probe_persist.json"
     private const val PROBE_GATE_FILE_NAME = "probe_gate.json"
@@ -68,6 +73,7 @@ object CompatibilityProbe {
         service: ITwinSpaceRoot,
         rootProvider: String
     ): CompatibilityProbeReport = withContext(Dispatchers.IO) {
+        ensureAppNoBackupParents(context)
         val uid = service.uid
         val abiInfo = service.abiInfo
         val selinux = service.selinuxEnforce
@@ -617,6 +623,16 @@ object CompatibilityProbe {
                     nonce = e.getString("nonce")
                 )
             }
+            val expectedParents = mapOf(
+                "ce" to VaultPaths.DEFAULT.ceVault,
+                "de" to VaultPaths.DEFAULT.deVault,
+                "ext" to VaultPaths.DEFAULT.extVault
+            )
+            val allMatchCurrentVault = entries.isNotEmpty() && entries.all { e ->
+                val expected = expectedParents[e.key]
+                expected == null || e.parentPath == expected
+            }
+            if (!allMatchCurrentVault) return@runCatching null
             RebootPersistenceState(
                 bootId = obj.getString("bootId"),
                 createdAtMs = obj.getLong("createdAtMs"),
@@ -664,6 +680,7 @@ object CompatibilityProbe {
         context: Context,
         service: ITwinSpaceRoot
     ): Result<RebootPersistenceState> = withContext(Dispatchers.IO) {
+        ensureAppNoBackupParents(context)
         // Avoid leaving orphaned sentinels if user re-prepares.
         loadRebootState(context)?.let { existing ->
             cleanupRebootSentinels(service, existing)
@@ -871,19 +888,18 @@ object CompatibilityProbe {
         if (!f.exists()) return ProbeGateState()
         return runCatching {
             val obj = JSONObject(f.readText())
-            // If CE vault path changed (e.g., from /data/misc_ce/0/twinspace to /data/user/0/.twinspace_vault),
-            // invalidate the old CE & reboot verification so the new path is freshly verified before switching.
+            // If CE or DE vault path changed, invalidate prior verification so the new
+            // package-owned vault location is freshly probed and reboot-verified before switching.
             val storedCePath = obj.optString("ceVaultPath", "")
-            val pathMatches = storedCePath == VaultPaths.DEFAULT.ceVault
+            val storedDePath = obj.optString("deVaultPath", "")
+            val pathMatches = storedCePath == VaultPaths.DEFAULT.ceVault &&
+                storedDePath == VaultPaths.DEFAULT.deVault
             if (!pathMatches) {
                 return@runCatching ProbeGateState(
-                    dePassed = obj.optBoolean("dePassed", false),
                     extPassed = obj.optBoolean("extPassed", false),
-                    exchangeSupportedDe = obj.optBoolean("exchangeSupportedDe", false),
                     exchangeSupportedExt = obj.optBoolean("exchangeSupportedExt", false),
-                    deRebootOk = obj.optBoolean("deRebootOk", false),
                     extRebootOk = obj.optBoolean("extRebootOk", false),
-                    failureSummary = "CE vault path updated to ${VaultPaths.DEFAULT.ceVault} — please run probe and reboot check."
+                    failureSummary = "Vault storage moved inside TwinSpace's private folder so Android won't wipe it on reboot — run the check and reboot verify once."
                 )
             }
             ProbeGateState(
@@ -908,6 +924,7 @@ object CompatibilityProbe {
         if (!dir.exists()) dir.mkdirs()
         val json = JSONObject().apply {
             put("ceVaultPath", VaultPaths.DEFAULT.ceVault)
+            put("deVaultPath", VaultPaths.DEFAULT.deVault)
             put("cePassed", gate.cePassed)
             put("dePassed", gate.dePassed)
             put("extPassed", gate.extPassed)

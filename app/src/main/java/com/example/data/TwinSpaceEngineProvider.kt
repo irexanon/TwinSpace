@@ -49,6 +49,8 @@ object TwinSpaceEngineProvider {
 
     suspend fun acquire(context: Context): VaultEngineBundle? {
         val appContext = context.applicationContext
+        runCatching { appContext.noBackupFilesDir.mkdirs() }
+        runCatching { appContext.createDeviceProtectedStorageContext().noBackupFilesDir.mkdirs() }
         val service = RootClient.getService(appContext).getOrNull() ?: return null
         return initMutex.withLock {
             val fs = RealFileSystem(appContext, service)

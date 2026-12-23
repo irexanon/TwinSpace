@@ -20,7 +20,6 @@ import com.example.domain.AccountSlot
 import com.example.domain.EngineResult
 import com.example.domain.InstalledAppSummary
 import com.example.domain.ManagedAppRecord
-import com.example.domain.MigrationState
 import com.example.domain.ProbeGateState
 import com.example.domain.SwitchStage
 import com.example.domain.TrashItem
@@ -104,7 +103,7 @@ data class TwinSpaceUiState(
     val sizeCache: Map<String, Long> = emptyMap(),
     val trashItems: List<TrashItem> = emptyList(),
     val trashTotalBytes: Long = 0L,
-    val migrationState: MigrationState = MigrationState(),
+    val rootServiceError: String? = null,
     val switchProgress: SwitchProgressUi? = null,
     val verifiedPulseKey: String? = null,
     val activeTaskProgress: VaultProgress? = null,
@@ -182,11 +181,16 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 if (rootOk) {
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
                     if (bundle != null) {
+                        _uiState.update { it.copy(rootServiceError = null) }
                         val rec = bundle.switchMachine.recover()
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
+                    } else {
+                        _uiState.update {
+                            it.copy(rootServiceError = "Root helper did not connect yet. Tap Retry to reload your apps.")
+                        }
                     }
                 }
                 loadInstalledAppsInternal()
@@ -198,6 +202,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     false,
                     t.message ?: t::class.simpleName.orEmpty()
                 )
+                _uiState.update {
+                    it.copy(rootServiceError = t.message ?: "Could not load vault data.")
+                }
             } finally {
                 _uiState.update { it.copy(isInitializing = false) }
             }
@@ -254,7 +261,12 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val bundle = TwinSpaceEngineProvider.acquire(appContext)
                 if (bundle != null) {
+                    _uiState.update { it.copy(rootServiceError = null) }
                     refreshAllInternal(bundle, refreshSizesInBackground = true)
+                } else if (_uiState.value.rootGranted) {
+                    _uiState.update {
+                        it.copy(rootServiceError = "Root helper did not connect. Tap Retry to reload your apps.")
+                    }
                 }
                 loadInstalledAppsInternal()
             } catch (ce: CancellationException) {
@@ -308,7 +320,6 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         bundle.switchMachine.purgeExpiredTrashIfSafe()
         val trashItems = bundle.trashManager.listItems()
         val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-        val migState = bundle.migrationEngine.readState()
 
         // Ensure icons for managed apps are cached.
         val iconUpdates = mutableMapOf<String, Bitmap>()
@@ -321,7 +332,6 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 managedApps = records,
                 trashItems = trashItems,
                 trashTotalBytes = trashBytes,
-                migrationState = migState,
                 appIcons = state.appIcons + iconUpdates,
                 probeGate = CompatibilityProbe.loadProbeGate(appContext)
             )
@@ -741,24 +751,6 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val count = (res as? EngineResult.Ok)?.value ?: 0
                 AdvancedAppTools.record("Empty trash", true, "removed=$count")
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
-            }
-        }
-    }
-
-    // ---- Migration ----
-
-    fun runManualMigration() {
-        viewModelScope.launch {
-            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            _uiState.update {
-                it.copy(activeTaskProgress = VaultProgress("Migrating old vault…"), isTaskCancellable = false)
-            }
-            val res = bundle.migrationEngine.runManualMigration { p ->
-                _uiState.update { it.copy(activeTaskProgress = p) }
-            }
-            _uiState.update { it.copy(activeTaskProgress = null) }
-            handleEngineResult(res, successMsg = "Migration verified. Old vault was kept untouched.") {
-                refreshAllInternal(bundle, refreshSizesInBackground = true)
             }
         }
     }

@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
@@ -48,7 +47,6 @@ import com.example.data.AppThemeMode
 import com.example.data.BackdropStyle
 import com.example.data.SizeCacheStore
 import com.example.data.SpacePreferences
-import com.example.domain.MigrationState
 import com.example.domain.ProbeGateState
 import com.example.ui.components.ConnectedButtonGroup
 import com.example.ui.components.GroupedCard
@@ -66,7 +64,6 @@ fun SettingsScreen(
     probeGate: ProbeGateState,
     trashCount: Int,
     trashBytes: Long,
-    migrationState: MigrationState,
     onBack: () -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
     onOpenAppearance: () -> Unit,
@@ -75,7 +72,6 @@ fun SettingsScreen(
     onToggleIsolateExt: (Boolean) -> Unit,
     onOpenBackups: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenMigration: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onOpenAbout: () -> Unit
@@ -228,17 +224,6 @@ fun SettingsScreen(
                         onClick = onOpenTrash,
                         testTag = "settings_trash_row"
                     )
-                    if (migrationState.legacyVaultPresent) {
-                        HairlineDivider(startIndent = 64.dp)
-                        GroupedRow(
-                            title = "Old vault migration",
-                            subtitle = if (migrationState.completed) "Verified (old copy kept)" else "Manual copy & verify available",
-                            leading = { SettingsIconBadge(Icons.Rounded.MoveToInbox, c.warning, c.warningContainer) },
-                            showChevron = true,
-                            onClick = onOpenMigration,
-                            testTag = "settings_migration_row"
-                        )
-                    }
                 }
             }
         }
