@@ -8,38 +8,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.domain.ProbeGateState
 import com.example.root.DiagnosticLogEntry
 import com.example.ui.components.BannerTone
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBanner
 import com.example.ui.theme.Spacing
@@ -72,18 +64,13 @@ fun DiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                }
-                Spacer(Modifier.width(Spacing.xxs))
-                Text("Diagnostics", style = MaterialTheme.typography.titleLarge, color = c.labelPrimary)
-            }
+            HollowTopBar(
+                title = "Diagnostics",
+                subtitle = "Root health, device check, and redacted logs",
+                onBack = onBack,
+                backTestTag = "diagnostics_back",
+                modifier = Modifier.padding(horizontal = Spacing.md)
+            )
         }
 
         if (recoveryNeeded != null) {
@@ -133,8 +120,11 @@ fun DiagnosticsScreen(
                         title = "Compatibility check",
                         subtitle = if (probeGate.canMutateAccounts) {
                             val bindStatus = if (probeGate.canUseBindMount) "Ready" else "Not verified"
-                            val renameStatus = if (probeGate.canMutateRename) "Ready" else "Not verified"
-                            "Safe Bind-Mount: $bindStatus · Stealth Rename: $renameStatus"
+                            if (probeGate.canMutateRename) {
+                                "Bind-Mount Isolation: $bindStatus · Legacy Rename: Ready"
+                            } else {
+                                "Bind-Mount Isolation: $bindStatus"
+                            }
                         } else {
                             probeGate.blockReason().orEmpty()
                         }
@@ -154,7 +144,7 @@ fun DiagnosticsScreen(
                 GroupedCard {
                     GroupedRow(
                         title = "Compatibility probe",
-                        subtitle = "Run dummy-folder rename tests and reboot persistence check",
+                        subtitle = "Run dummy-folder isolation tests and reboot persistence check",
                         leading = { Icon(Icons.Rounded.VerifiedUser, null, tint = c.accent, modifier = Modifier.size(22.dp)) },
                         showChevron = true,
                         onClick = onOpenProbe,
@@ -221,7 +211,7 @@ fun DiagnosticsScreen(
                                 if (entry.detail.isNotBlank()) {
                                     Text(
                                         text = entry.detail,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
                                         color = c.labelSecondary
                                     )
                                 }

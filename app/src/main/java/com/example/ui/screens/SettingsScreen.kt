@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Build
@@ -34,7 +31,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +57,7 @@ import com.example.ui.components.ConnectedButtonGroup
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ToggleRow
 import com.example.ui.theme.Radii
@@ -112,33 +109,12 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item(key = "title") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.surface.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                    }
-                }
-                Spacer(Modifier.width(Spacing.sm))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.nav_settings),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = c.labelPrimary
-                    )
-                    Text(
-                        text = "Personalize look, security, and vault tools",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.labelSecondary
-                    )
-                }
-            }
+            HollowTopBar(
+                title = stringResource(R.string.nav_settings),
+                subtitle = "Personalize look, security, and vault tools",
+                onBack = onBack,
+                backTestTag = "settings_back"
+            )
         }
 
         item(key = "appearance") {
@@ -149,11 +125,8 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(Spacing.sm)
-                            .pressScale(cardInteraction, targetScale = 0.98f)
-                            .clip(RoundedCornerShape(Radii.md))
                             .background(visuals.headerBrush)
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Radii.md))
+                            .pressScale(cardInteraction, targetScale = 0.99f)
                             .clickable(
                                 interactionSource = cardInteraction,
                                 indication = androidx.compose.material3.ripple(color = Color.White),
@@ -227,13 +200,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    Box(
-                        modifier = Modifier.padding(
-                            start = Spacing.sm,
-                            end = Spacing.sm,
-                            bottom = Spacing.sm
-                        )
-                    ) {
+                    Box(modifier = Modifier.padding(Spacing.sm)) {
                         ConnectedButtonGroup(
                             options = AppThemeMode.entries,
                             selected = currentTheme,
@@ -365,7 +332,7 @@ fun SettingsScreen(
 
         item {
             Text(
-                text = "HollowSpace ${BuildConfig.VERSION_NAME} · ${BuildConfig.APPLICATION_ID}",
+                text = "HollowSpace ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodySmall,
                 color = c.labelTertiary,
                 modifier = Modifier.padding(horizontal = Spacing.sm)

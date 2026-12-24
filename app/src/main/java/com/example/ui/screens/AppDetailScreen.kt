@@ -69,6 +69,7 @@ fun AppDetailScreen(
     sharedTransitionScope: SharedTransitionScope?,
     animatedContentScope: AnimatedContentScope?,
     onBack: () -> Unit,
+    onLaunchApp: () -> Unit = {},
     onAddAccount: () -> Unit,
     onSwitchAccount: (AccountSlot) -> Unit,
     onAccountActions: (AccountSlot) -> Unit,
@@ -97,8 +98,8 @@ fun AppDetailScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = c.surface.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                    color = c.surface.copy(alpha = 0.86f),
+                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.35f))
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -108,7 +109,7 @@ fun AppDetailScreen(
                         )
                     }
                 }
-                Spacer(Modifier.width(Spacing.sm))
+                Spacer(Modifier.width(10.dp))
                 val iconMod = if (sharedTransitionScope != null && animatedContentScope != null) {
                     with(sharedTransitionScope) {
                         Modifier.sharedElement(
@@ -117,14 +118,14 @@ fun AppDetailScreen(
                         )
                     }
                 } else Modifier
-                AppIconView(bitmap = icon, label = app.label, size = 44.dp, modifier = iconMod)
-                Spacer(Modifier.width(Spacing.sm))
+                AppIconView(bitmap = icon, label = app.label, size = 40.dp, modifier = iconMod)
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = app.label,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         color = c.labelPrimary,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     val subtitleText = buildString {
@@ -134,9 +135,17 @@ fun AppDetailScreen(
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = c.labelSecondary
+                        color = c.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(Spacing.xs))
+                AppStoreOpenPill(
+                    enabled = !app.isFrozen && switchProgress == null,
+                    onClick = onLaunchApp,
+                    testTag = "detail_open_${app.packageName}"
+                )
             }
         }
 
@@ -175,8 +184,8 @@ fun AppDetailScreen(
                 OutlinedButton(
                     onClick = onReturnToMain,
                     enabled = canMutate && switchProgress == null,
-                    shape = RoundedCornerShape(Radii.md),
-                    border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(Radii.pill),
+                    border = BorderStroke(1.dp, c.accent.copy(alpha = 0.45f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -209,33 +218,28 @@ fun AppDetailScreen(
             Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
                 SectionHeader("Accounts")
                 GroupedCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        app.slots.forEach { slot ->
-                            val isActive = slot.id == app.activeSlotId
-                            val isSwitching = switchProgress != null &&
-                                switchProgress.packageName == app.packageName &&
-                                switchProgress.targetSlotId == slot.id
-                            AccountSlotRow(
-                                slot = slot,
-                                isActive = isActive,
-                                isSwitching = isSwitching,
-                                switchStageLabel = if (isSwitching) switchProgress.stage.label else null,
-                                showVerifiedPulse = verifiedPulseKey == "${app.packageName}::${slot.id}" && isActive,
-                                onTap = { onSwitchAccount(slot) },
-                                onMore = { onAccountActions(slot) },
-                                testTag = "detail_account_${slot.id}"
-                            )
-                        }
+                    app.slots.forEachIndexed { idx, slot ->
+                        if (idx > 0) HairlineDivider(startIndent = 66.dp)
+                        val isActive = slot.id == app.activeSlotId
+                        val isSwitching = switchProgress != null &&
+                            switchProgress.packageName == app.packageName &&
+                            switchProgress.targetSlotId == slot.id
+                        AccountSlotRow(
+                            slot = slot,
+                            isActive = isActive,
+                            isSwitching = isSwitching,
+                            switchStageLabel = if (isSwitching) switchProgress.stage.label else null,
+                            showVerifiedPulse = verifiedPulseKey == "${app.packageName}::${slot.id}" && isActive,
+                            onTap = { onSwitchAccount(slot) },
+                            onMore = { onAccountActions(slot) },
+                            testTag = "detail_account_${slot.id}"
+                        )
                     }
-                    HairlineDivider(startIndent = Spacing.md)
+                    HairlineDivider(startIndent = 66.dp)
                     GroupedRow(
                         title = stringResource(R.string.accounts_add_slot),
-                        titleColor = if (canMutate) c.accent else c.labelTertiary,
+                        subtitle = if (canMutate) null else stringResource(R.string.detail_requires_check),
+                        titleColor = if (canMutate) c.accent else c.labelSecondary,
                         leading = {
                             Icon(
                                 Icons.Rounded.Add,
@@ -244,7 +248,8 @@ fun AppDetailScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                         },
-                        onClick = if (canMutate) onAddAccount else null,
+                        showChevron = !canMutate,
+                        onClick = if (canMutate) onAddAccount else onOpenProbe,
                         testTag = "detail_add_account"
                     )
                 }
@@ -262,44 +267,65 @@ fun AppDetailScreen(
                         showChevron = true,
                         onClick = onOpenAdvancedControls
                     )
-                    HairlineDivider(startIndent = 54.dp)
-                    GroupedRow(
-                        title = stringResource(R.string.action_remove_app),
-                        subtitle = if (canMutate) {
-                            "Choose which account stays active; others go to Trash"
-                        } else {
-                            "Requires compatibility check"
-                        },
-                        titleColor = if (canMutate) c.danger else c.labelTertiary,
-                        leading = {
-                            Icon(
-                                Icons.Rounded.DeleteSweep,
-                                null,
-                                tint = if (canMutate) c.danger else c.labelTertiary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        },
-                        onClick = if (canMutate) onRemoveApp else null,
-                        testTag = "detail_remove_app"
-                    )
                 }
             }
         }
 
-        item(key = "footer") {
-            val modeExplain = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) {
-                "Main stays in app storage; extra accounts live in /data/local/.twinspace_vault. After reboot, this app always returns to Main."
-            } else {
-                "Legacy Rename app: folders swap on disk. Keep HollowSpace installed while accounts are parked."
+        item(key = "remove_section") {
+            GroupedCard(modifier = Modifier.padding(horizontal = Spacing.md)) {
+                GroupedRow(
+                    title = stringResource(R.string.action_remove_app),
+                    subtitle = if (canMutate) {
+                        "Keep one account live; others move to Trash"
+                    } else {
+                        stringResource(R.string.detail_requires_check)
+                    },
+                    titleColor = if (canMutate) c.danger else c.labelSecondary,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.DeleteSweep,
+                            null,
+                            tint = if (canMutate) c.danger else c.labelTertiary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    showChevron = !canMutate,
+                    onClick = if (canMutate) onRemoveApp else onOpenProbe,
+                    testTag = "detail_remove_app"
+                )
             }
-            Text(
-                text = "Package: ${app.packageName}" +
-                    (if (app.versionName.isNotBlank()) " · v${app.versionName}" else "") +
-                    "\nOnly one account runs at a time. Parked accounts receive no notifications.\n$modeExplain",
-                style = MaterialTheme.typography.bodySmall,
-                color = c.labelTertiary,
-                modifier = Modifier.padding(horizontal = Spacing.xl)
-            )
+        }
+
+        item(key = "footer") {
+            val pkgMeta = if (app.versionName.isNotBlank()) {
+                "${app.packageName} · v${app.versionName}"
+            } else {
+                app.packageName
+            }
+            val modeExplain = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) {
+                stringResource(R.string.detail_footer_bind_mount)
+            } else {
+                stringResource(R.string.detail_footer_rename)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = pkgMeta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.labelTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = modeExplain,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.labelTertiary
+                )
+            }
             Spacer(Modifier.height(Spacing.md))
         }
     }

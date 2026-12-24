@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,19 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,10 +29,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -50,6 +43,8 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
+import com.example.ui.components.PillSearchBar
 import com.example.ui.components.SkeletonRow
 import com.example.ui.components.StatusBanner
 import com.example.ui.components.ToggleRow
@@ -69,10 +64,11 @@ fun AddAppScreen(
     onRequestIcon: (String) -> Unit,
     onOpenProbe: () -> Unit,
     onAddApp: (InstalledAppSummary) -> Unit,
+    onOpenAppDetail: (String) -> Unit = {},
     isLoading: Boolean = false
 ) {
     BackHandler(onBack = onBack)
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val c = TwinTheme.colors
     val visuals = TwinTheme.visuals
 
@@ -95,35 +91,13 @@ fun AddAppScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item(key = "title") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = Spacing.sm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.surface.copy(alpha = 0.82f),
-                    border = if (visuals.cardOutlines) BorderStroke(1.dp, c.separator.copy(alpha = 0.45f)) else null
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("add_app_back")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                    }
-                }
-                Spacer(Modifier.width(Spacing.sm))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.nav_add_app),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = c.labelPrimary
-                    )
-                    Text(
-                        text = stringResource(R.string.add_explain_line),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.labelSecondary
-                    )
-                }
-            }
+            HollowTopBar(
+                title = stringResource(R.string.nav_add_app),
+                subtitle = stringResource(R.string.add_explain_line),
+                onBack = onBack,
+                backTestTag = "add_app_back",
+                modifier = Modifier.padding(bottom = Spacing.sm)
+            )
         }
 
         if (!canMutate && !probeBlockReason.isNullOrBlank()) {
@@ -140,30 +114,13 @@ fun AddAppScreen(
         }
 
         item(key = "search") {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(stringResource(R.string.add_search_hint)) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = c.accent) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.cd_clear_search))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(Radii.pill),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
-                    unfocusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 1f),
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.separator.copy(alpha = if (visuals.cardOutlines) 0.55f else 0.25f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = Spacing.sm)
-                    .testTag("add_app_search")
+            PillSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = stringResource(R.string.add_search_hint),
+                inputTestTag = "add_app_search",
+                clearTestTag = "add_app_search_clear",
+                modifier = Modifier.padding(bottom = Spacing.sm)
             )
         }
 
@@ -206,13 +163,13 @@ fun AddAppScreen(
                 val isFirst = idx == 0
                 val isLast = idx == filtered.lastIndex
                 val rowShape = RoundedCornerShape(
-                    topStart = if (isFirst) Radii.xl else 0.dp,
-                    topEnd = if (isFirst) Radii.xl else 0.dp,
-                    bottomStart = if (isLast) Radii.xl else 0.dp,
-                    bottomEnd = if (isLast) Radii.xl else 0.dp
+                    topStart = if (isFirst) Radii.lg else 0.dp,
+                    topEnd = if (isFirst) Radii.lg else 0.dp,
+                    bottomStart = if (isLast) Radii.lg else 0.dp,
+                    bottomEnd = if (isLast) Radii.lg else 0.dp
                 )
                 val alreadyAdded = app.managedAccountCount > 0
-                val surfaceColor = c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 1f)
+                val surfaceColor = c.surface.copy(alpha = if (visuals.glassCards) 0.80f else 1f)
 
                 Surface(
                     shape = rowShape,
@@ -269,7 +226,12 @@ fun AddAppScreen(
                                     }
                                 }
                             },
-                            onClick = if (!alreadyAdded && canMutate) ({ onAddApp(app) }) else null,
+                            showChevron = alreadyAdded,
+                            onClick = when {
+                                alreadyAdded -> ({ onOpenAppDetail(app.packageName) })
+                                canMutate -> ({ onAddApp(app) })
+                                else -> onOpenProbe
+                            },
                             testTag = "add_row_${app.packageName}"
                         )
                     }

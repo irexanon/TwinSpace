@@ -46,7 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +65,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,6 +132,42 @@ private sealed class SubRoute {
     data object Advanced : SubRoute()
     data object About : SubRoute()
 }
+
+private val SubRouteSaver: Saver<SubRoute, String> = Saver(
+    save = { route ->
+        when (route) {
+            SubRoute.None -> "none"
+            SubRoute.AddApp -> "add_app"
+            SubRoute.Settings -> "settings"
+            is SubRoute.AppDetail -> "detail:${route.packageName}"
+            SubRoute.Appearance -> "appearance"
+            SubRoute.Trash -> "trash"
+            SubRoute.Backups -> "backups"
+            SubRoute.Diagnostics -> "diagnostics"
+            SubRoute.Probe -> "probe"
+            SubRoute.Advanced -> "advanced"
+            SubRoute.About -> "about"
+        }
+    },
+    restore = { raw ->
+        when {
+            raw == "add_app" -> SubRoute.AddApp
+            raw == "settings" -> SubRoute.Settings
+            raw.startsWith("detail:") -> {
+                val pkg = raw.removePrefix("detail:")
+                if (pkg.isNotBlank()) SubRoute.AppDetail(pkg) else SubRoute.None
+            }
+            raw == "appearance" -> SubRoute.Appearance
+            raw == "trash" -> SubRoute.Trash
+            raw == "backups" -> SubRoute.Backups
+            raw == "diagnostics" -> SubRoute.Diagnostics
+            raw == "probe" -> SubRoute.Probe
+            raw == "advanced" -> SubRoute.Advanced
+            raw == "about" -> SubRoute.About
+            else -> SubRoute.None
+        }
+    }
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -358,9 +396,9 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     val visuals = TwinTheme.visuals
     val reduced = rememberReducedMotion()
 
-    var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
-    var probeReturnRoute by remember { mutableStateOf<SubRoute>(SubRoute.Diagnostics) }
-    var showProbeDuringOnboarding by remember { mutableStateOf(false) }
+    var subRoute by rememberSaveable(stateSaver = SubRouteSaver) { mutableStateOf<SubRoute>(SubRoute.None) }
+    var probeReturnRoute by rememberSaveable(stateSaver = SubRouteSaver) { mutableStateOf<SubRoute>(SubRoute.Diagnostics) }
+    var showProbeDuringOnboarding by rememberSaveable { mutableStateOf(false) }
 
     // Sheet states
     var createForApp by remember { mutableStateOf<ManagedAppRecord?>(null) }
@@ -369,7 +407,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     var resetTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
     var deleteTarget by remember { mutableStateOf<Pair<ManagedAppRecord, AccountSlot>?>(null) }
     var removeAppTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
-    var privacyTarget by remember { mutableStateOf<ManagedAppRecord?>(null) }
+    var privacyTargetPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var errorDialog by remember { mutableStateOf<AppErrorUi?>(null) }
 
     // SAF encrypted backup export/restore state
@@ -484,27 +522,35 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
             floatingActionButton = {
                 if (subRoute == SubRoute.None) {
                     val fabInteraction = remember { MutableInteractionSource() }
-                    FloatingActionButton(
+                    ExtendedFloatingActionButton(
                         onClick = { subRoute = SubRoute.AddApp },
                         interactionSource = fabInteraction,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(Radii.pill),
                         containerColor = c.accent,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         elevation = FloatingActionButtonDefaults.elevation(
-                            defaultElevation = 6.dp,
-                            pressedElevation = 2.dp
+                            defaultElevation = 4.dp,
+                            pressedElevation = 1.dp
                         ),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.nav_add_app),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .pressScale(fabInteraction, targetScale = 0.92f)
+                            .heightIn(min = 50.dp)
+                            .pressScale(fabInteraction, targetScale = 0.94f)
                             .testTag("home_fab_add")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = stringResource(R.string.nav_add_app),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                    )
                 }
             }
         ) { _ ->
@@ -533,10 +579,9 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                             label = "main_nav"
                         ) { target ->
                             // Home hero header handles status bar insets edge-to-edge;
-                            // Appearance handles its own status bar inset inside its list.
+                            // all sub-screens share uniform status & navigation bar insets.
                             val screenMod = when (target) {
                                 SubRoute.None -> Modifier.fillMaxSize()
-                                SubRoute.Appearance -> Modifier.fillMaxSize().navigationBarsPadding()
                                 else -> Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
                             }
                             Box(modifier = screenMod) {
@@ -592,34 +637,54 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                 probeReturnRoute = SubRoute.AddApp
                                                 subRoute = SubRoute.Probe
                                             },
-                                            onAddApp = { app ->
-                                                viewModel.enrollApp(app.packageName) { ok ->
-                                                    if (ok) {
-                                                        subRoute = SubRoute.AppDetail(app.packageName)
-                                                    }
-                                                }
-                                            },
-                                            isLoading = state.isLoadingInstalledApps
-                                        )
-                                    }
-                                    SubRoute.Settings -> SettingsScreen(
-                                        preferences = state.preferences,
-                                        probeGate = state.probeGate,
-                                        trashCount = state.trashItems.size,
-                                        trashBytes = state.trashTotalBytes,
-                                        onBack = { subRoute = SubRoute.None },
-                                        onSelectTheme = viewModel::setThemeMode,
-                                        onOpenAppearance = { subRoute = SubRoute.Appearance },
-                                        onToggleBiometric = viewModel::setBiometricLock,
-                                        onToggleHideInRecents = viewModel::setHideInRecents,
-                                        onToggleAutoLaunch = viewModel::setAutoLaunch,
-                                        onToggleIsolateExt = viewModel::setIsolateExternal,
-                                        onOpenBackups = { subRoute = SubRoute.Backups },
-                                        onOpenTrash = { subRoute = SubRoute.Trash },
-                                        onOpenDiagnostics = { subRoute = SubRoute.Diagnostics },
-                                        onOpenAdvanced = { subRoute = SubRoute.Advanced },
-                                        onOpenAbout = { subRoute = SubRoute.About }
-                                    )
+                                             onAddApp = { app ->
+                                                 viewModel.enrollApp(app.packageName) { ok ->
+                                                     if (ok) {
+                                                         subRoute = SubRoute.AppDetail(app.packageName)
+                                                     }
+                                                 }
+                                             },
+                                             onOpenAppDetail = { pkg -> subRoute = SubRoute.AppDetail(pkg) },
+                                             isLoading = state.isLoadingInstalledApps
+                                         )
+                                     }
+                                     SubRoute.Settings -> SettingsScreen(
+                                         preferences = state.preferences,
+                                         probeGate = state.probeGate,
+                                         trashCount = state.trashItems.size,
+                                         trashBytes = state.trashTotalBytes,
+                                         onBack = { subRoute = SubRoute.None },
+                                         onSelectTheme = viewModel::setThemeMode,
+                                         onOpenAppearance = { subRoute = SubRoute.Appearance },
+                                         onToggleBiometric = { enabled ->
+                                             if (enabled) {
+                                                 val status = BiometricManager.from(view.context).canAuthenticate(
+                                                     BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                                         BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                                 )
+                                                 if (status == BiometricManager.BIOMETRIC_SUCCESS) {
+                                                     viewModel.setBiometricLock(true)
+                                                 } else {
+                                                     TwinHaptics.reject(view)
+                                                     uiScope.launch {
+                                                         snackbarHostState.showSnackbar(
+                                                             "Set up a fingerprint or screen lock in Android Settings first."
+                                                         )
+                                                     }
+                                                 }
+                                             } else {
+                                                 viewModel.setBiometricLock(false)
+                                             }
+                                         },
+                                         onToggleHideInRecents = viewModel::setHideInRecents,
+                                         onToggleAutoLaunch = viewModel::setAutoLaunch,
+                                         onToggleIsolateExt = viewModel::setIsolateExternal,
+                                         onOpenBackups = { subRoute = SubRoute.Backups },
+                                         onOpenTrash = { subRoute = SubRoute.Trash },
+                                         onOpenDiagnostics = { subRoute = SubRoute.Diagnostics },
+                                         onOpenAdvanced = { subRoute = SubRoute.Advanced },
+                                         onOpenAbout = { subRoute = SubRoute.About }
+                                     )
                                     SubRoute.Appearance -> AppearanceScreen(
                                         preferences = state.preferences,
                                         onBack = { subRoute = SubRoute.Settings },
@@ -646,12 +711,13 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                 sharedTransitionScope = this@SharedTransitionLayout,
                                                 animatedContentScope = this@AnimatedContent,
                                                 onBack = { subRoute = SubRoute.None },
+                                                onLaunchApp = { viewModel.launchManagedApp(app.packageName) },
                                                 onAddAccount = { createForApp = app },
                                                 onSwitchAccount = { slot -> viewModel.switchAccount(app.packageName, slot.id) },
                                                 onAccountActions = { slot -> actionsTarget = app to slot },
                                                 onOpenAdvancedControls = {
                                                     viewModel.loadPrivacyForApp(app)
-                                                    privacyTarget = app
+                                                    privacyTargetPkg = app.packageName
                                                 },
                                                 onRemoveApp = { removeAppTarget = app },
                                                 showRevertedToMainNotice = app.packageName in state.preferences.revertedToMainPackages,
@@ -732,7 +798,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         onStopAllManaged = viewModel::stopAllManagedApps,
                                         onOpenAppControls = { app ->
                                             viewModel.loadPrivacyForApp(app)
-                                            privacyTarget = app
+                                            privacyTargetPkg = app.packageName
                                         }
                                     )
                                     SubRoute.About -> AboutLimitsScreen(onBack = { subRoute = SubRoute.Settings })
@@ -752,6 +818,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
             appLabel = app.label,
             externalIsolationAvailable = state.probeGate.canIsolateExternalFor(app.switchMode),
             defaultIncludeExternal = app.includeExternalByDefault,
+            existingColorKeys = app.slots.map { it.colorKey }.toSet(),
             onDismiss = { createForApp = null },
             onCreate = { name, color, ext ->
                 createForApp = null
@@ -779,10 +846,20 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                 exportLauncher.launch("${safeLabel}.tsbk")
             },
             onAddShortcut = {
-                ShortcutHelper.pinAccountShortcut(view.context, app.packageName, app.label, slot)
+                val pinned = ShortcutHelper.pinAccountShortcut(view.context, app.packageName, app.label, slot)
+                uiScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (pinned) "Shortcut requested for ${slot.name}"
+                        else "Your launcher does not support pinned shortcuts"
+                    )
+                }
             },
             onReset = { resetTarget = app to slot },
-            onDelete = { deleteTarget = app to slot }
+            onDelete = { deleteTarget = app to slot },
+            onOpenProbe = {
+                probeReturnRoute = subRoute
+                subRoute = SubRoute.Probe
+            }
         )
     }
 
@@ -795,6 +872,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
             subtitle = "Copies ${slot.name}'s data into a new account slot for ${app.label}.",
             submitLabel = "Duplicate account",
             initialName = "${slot.name} copy".take(28),
+            existingColorKeys = app.slots.map { it.colorKey }.toSet(),
             onDismiss = { duplicateTarget = null },
             onCreate = { name, color, ext ->
                 duplicateTarget = null
@@ -838,18 +916,24 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
         )
     }
 
-    privacyTarget?.let { app ->
-        val privacy = state.privacyMap[app.packageName] ?: com.example.viewmodel.AppPrivacyUi(app.packageName, isNetBlocked = app.isNetBlocked)
-        AppPrivacySheet(
-            app = app,
-            privacy = privacy,
-            onDismiss = { privacyTarget = null },
-            onToggleFreeze = { viewModel.toggleFreeze(app) },
-            onForceStop = { viewModel.forceStopApp(app.packageName) },
-            onClearCache = { viewModel.clearAppCache(app.packageName) },
-            onToggleNetwork = { blocked -> viewModel.toggleNetworkBlock(app, blocked) },
-            onSetAppOp = { op, restricted -> viewModel.setAppOp(app.packageName, op, restricted) }
-        )
+    privacyTargetPkg?.let { pkg ->
+        val app = state.managedApps.firstOrNull { it.packageName == pkg }
+        if (app == null) {
+            privacyTargetPkg = null
+        } else {
+            val privacy = state.privacyMap[app.packageName]
+                ?: com.example.viewmodel.AppPrivacyUi(app.packageName, isNetBlocked = app.isNetBlocked)
+            AppPrivacySheet(
+                app = app,
+                privacy = privacy,
+                onDismiss = { privacyTargetPkg = null },
+                onToggleFreeze = { viewModel.toggleFreeze(app) },
+                onForceStop = { viewModel.forceStopApp(app.packageName) },
+                onClearCache = { viewModel.clearAppCache(app.packageName) },
+                onToggleNetwork = { blocked -> viewModel.toggleNetworkBlock(app, blocked) },
+                onSetAppOp = { op, restricted -> viewModel.setAppOp(app.packageName, op, restricted) }
+            )
+        }
     }
 
     if (pendingExportUri != null && pendingExportTarget != null) {

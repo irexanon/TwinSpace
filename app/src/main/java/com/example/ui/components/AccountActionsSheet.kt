@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
@@ -33,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountSlot
 import com.example.ui.theme.Spacing
@@ -52,7 +56,8 @@ fun AccountActionsSheet(
     onExportBackup: () -> Unit,
     onAddShortcut: () -> Unit,
     onReset: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenProbe: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editing by remember { mutableStateOf(false) }
@@ -100,6 +105,16 @@ fun AccountActionsSheet(
                         onValueChange = { if (it.length <= 28) draftName = it },
                         label = { Text("Account name") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                onUpdateAppearance(draftName.trim().ifEmpty { slot.name }, draftColor)
+                                onDismiss()
+                            }
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(Spacing.sm))
@@ -127,10 +142,14 @@ fun AccountActionsSheet(
                     }
                 }
             } else {
+                val openProbe: () -> Unit = {
+                    onDismiss()
+                    onOpenProbe()
+                }
                 Spacer(Modifier.height(Spacing.xs))
                 GroupedRow(
                     title = "Rename & color",
-                    subtitle = if (canMutate) null else "Requires compatibility check",
+                    subtitle = if (canMutate) null else "Finish compatibility check first",
                     titleColor = if (canMutate) c.labelPrimary else c.labelTertiary,
                     leading = {
                         Icon(
@@ -140,13 +159,14 @@ fun AccountActionsSheet(
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    onClick = if (canMutate) ({ editing = true }) else null,
+                    showChevron = !canMutate,
+                    onClick = if (canMutate) ({ editing = true }) else openProbe,
                     testTag = "action_rename_account"
                 )
                 HairlineDivider(startIndent = 54.dp)
                 GroupedRow(
                     title = "Duplicate account",
-                    subtitle = if (canMutate) "Copy into a new account slot" else "Requires compatibility check",
+                    subtitle = if (canMutate) "Copy into a new account slot" else "Finish compatibility check first",
                     titleColor = if (canMutate) c.labelPrimary else c.labelTertiary,
                     leading = {
                         Icon(
@@ -156,7 +176,8 @@ fun AccountActionsSheet(
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    onClick = if (canMutate) ({ onDismiss(); onDuplicate() }) else null,
+                    showChevron = !canMutate,
+                    onClick = if (canMutate) ({ onDismiss(); onDuplicate() }) else openProbe,
                     testTag = "action_duplicate_account"
                 )
                 HairlineDivider(startIndent = 54.dp)
@@ -181,7 +202,7 @@ fun AccountActionsSheet(
                     subtitle = if (canMutate) {
                         "Moves data to Trash without erasing shared keys"
                     } else {
-                        "Requires compatibility check"
+                        "Finish compatibility check first"
                     },
                     titleColor = if (canMutate) c.warning else c.labelTertiary,
                     leading = {
@@ -192,7 +213,8 @@ fun AccountActionsSheet(
                             modifier = Modifier.size(22.dp)
                         )
                     },
-                    onClick = if (canMutate) ({ onDismiss(); onReset() }) else null,
+                    showChevron = !canMutate,
+                    onClick = if (canMutate) ({ onDismiss(); onReset() }) else openProbe,
                     testTag = "action_reset_account"
                 )
                 if (canDelete) {
@@ -202,7 +224,7 @@ fun AccountActionsSheet(
                         subtitle = if (canMutate) {
                             "Kept for 7 days so you can undo"
                         } else {
-                            "Requires compatibility check"
+                            "Finish compatibility check first"
                         },
                         titleColor = if (canMutate) c.danger else c.labelTertiary,
                         leading = {
@@ -213,7 +235,8 @@ fun AccountActionsSheet(
                                 modifier = Modifier.size(22.dp)
                             )
                         },
-                        onClick = if (canMutate) ({ onDismiss(); onDelete() }) else null,
+                        showChevron = !canMutate,
+                        onClick = if (canMutate) ({ onDismiss(); onDelete() }) else openProbe,
                         testTag = "action_delete_account"
                     )
                 }

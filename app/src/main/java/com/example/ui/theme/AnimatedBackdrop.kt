@@ -187,24 +187,25 @@ private fun DrawScope.drawSpace(
     val w = size.width
     val h = size.height
     val dp = density
-    val k = if (dark) 0.9f else 0.65f
+    val k = if (dark) 0.34f else 0.24f
     val tints = if (dark) SPACE_DARK_TINTS else SPACE_LIGHT_TINTS
 
+    // Calm, low-contrast micro-stars so foreground labels and footers remain 100% crisp
     for (i in 0 until dust.count) {
         val x = dust.x[i] * w
         val y = dust.y[i] * h
-        val r = (0.4f + dust.size[i] * 0.9f) * dp
-        val tw = 0.25f + 0.75f * (0.5f + 0.5f * sin(t * (0.6f + dust.speed[i] * 1.4f) + dust.phase[i]))
-        drawCircle(tints[dust.kind[i]], r, Offset(x, y), alpha = tw * 0.75f * k)
+        val r = (0.32f + dust.size[i] * 0.58f) * dp
+        val tw = 0.30f + 0.70f * (0.5f + 0.5f * sin(t * (0.45f + dust.speed[i] * 0.9f) + dust.phase[i]))
+        drawCircle(tints[dust.kind[i]], r, Offset(x, y), alpha = tw * 0.65f * k)
     }
 
     val cx = w * 0.5f
     val cy = h * 0.42f
     val reach = max(w, h) * 0.52f
     for (i in 0 until warp.count) {
-        val prog = t * 0.045f * warp.speed[i] + warp.phase[i] / TAU
+        val prog = t * 0.025f * warp.speed[i] + warp.phase[i] / TAU
         val life = floor(prog)
-        val z = (1f - (prog - life)).coerceAtLeast(0.03f)
+        val z = (1f - (prog - life)).coerceAtLeast(0.05f)
         val ang = hash(i, life) * TAU
         val dist = 0.08f + sqrt(hash(i, life, 1f)) * 0.9f
         val persp = 0.14f / z
@@ -214,53 +215,10 @@ private fun DrawScope.drawSpace(
         val y = cy + dy * persp
         if (x < -40f || x > w + 40f || y < -40f || y > h + 40f) continue
         val near = 1f - z
-        val r = (0.5f + warp.size[i] * 0.8f) * dp * (0.5f + near * near * 1.4f)
-        val a = smoothstep(0f, 0.25f, near) * (if (z < 0.07f) z / 0.07f else 1f) * k
+        val r = (0.35f + warp.size[i] * 0.55f) * dp * (0.55f + near * near * 0.85f)
+        val a = smoothstep(0f, 0.28f, near) * (if (z < 0.10f) z / 0.10f else 1f) * k * 0.95f
         val tint = tints[warp.kind[i]]
-        if (z < 0.22f) {
-            val tp = 0.14f / (z + 0.022f)
-            drawLine(
-                color = tint,
-                start = Offset(cx + dx * tp, cy + dy * tp),
-                end = Offset(x, y),
-                strokeWidth = r * 0.65f,
-                cap = StrokeCap.Round,
-                alpha = a * 0.28f
-            )
-        }
         drawCircle(tint, r, Offset(x, y), alpha = a)
-    }
-
-    // Occasional gentle shooting star
-    val period = 18f
-    val cyc = floor(t / period)
-    val local = t - cyc * period
-    if (local <= 1.0f) {
-        val pr = local / 1.0f
-        val left = hash(1, cyc, 7f) > 0.5f
-        val ang = ((if (left) 142f else 28f) + hash(1, cyc, 5f) * 14f) * (PI.toFloat() / 180f)
-        val dx = cos(ang)
-        val dy = sin(ang)
-        val sx = (if (left) 0.5f + hash(1, cyc, 3f) * 0.45f else hash(1, cyc, 3f) * 0.45f) * w
-        val sy = hash(1, cyc, 4f) * h * 0.35f
-        val travel = 280f * dp
-        val hx = sx + dx * travel * pr
-        val hy = sy + dy * travel * pr
-        val len = 120f * dp * (1f - abs(pr - 0.5f))
-        val tx = hx - dx * len
-        val ty = hy - dy * len
-        val fade = sin(pr * PI.toFloat())
-        drawLine(
-            brush = Brush.linearGradient(
-                listOf(Color.Transparent, ink.copy(alpha = 0.85f * fade * k)),
-                Offset(tx, ty),
-                Offset(hx, hy)
-            ),
-            start = Offset(tx, ty),
-            end = Offset(hx, hy),
-            strokeWidth = 1.6f * dp,
-            cap = StrokeCap.Round
-        )
     }
 }
 

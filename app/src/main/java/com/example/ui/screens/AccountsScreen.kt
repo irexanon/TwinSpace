@@ -8,7 +8,6 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,25 +32,20 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -83,6 +76,7 @@ import com.example.ui.components.BannerTone
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.PillSearchBar
 import com.example.ui.components.SkeletonRow
 import com.example.ui.components.StatusBanner
 import com.example.ui.components.TwinHeroHeader
@@ -272,9 +266,12 @@ fun AccountsScreen(
 
         if (showSearch && !isLoading) {
             item(key = "home_search") {
-                HomeSearchBar(
+                PillSearchBar(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
+                    placeholder = stringResource(R.string.accounts_search_hint),
+                    inputTestTag = "home_search_input",
+                    clearTestTag = "home_search_clear",
                     modifier = Modifier.padding(horizontal = Spacing.md)
                 )
             }
@@ -336,6 +333,7 @@ fun AccountsScreen(
                     onLaunch = { onLaunchApp(app) },
                     onOpenManage = { onOpenAppDetail(app) },
                     onQuickAddAccount = { onQuickAddAccount(app) },
+                    onOpenProbe = onOpenProbe,
                     onSwitchAccount = { slot -> onSwitchAccount(app, slot) },
                     onReturnToMain = { onReturnToMain(app) },
                     onOpenAccountActions = { slot -> onOpenAccountActions(app, slot) },
@@ -349,73 +347,51 @@ fun AccountsScreen(
 }
 
 @Composable
-private fun HomeSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
+internal fun AppStoreOpenPill(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
     modifier: Modifier = Modifier
 ) {
     val c = TwinTheme.colors
-    val visuals = TwinTheme.visuals
-    Surface(
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(Radii.pill)
+    val bg = if (enabled) {
+        c.accent.copy(alpha = if (c.isDark) 0.18f else 0.12f)
+    } else {
+        c.surfaceSecondary.copy(alpha = 0.6f)
+    }
+    val fg = if (enabled) c.accent else c.labelTertiary
+
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = Spacing.touchMin),
-        shape = RoundedCornerShape(Radii.pill),
-        color = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
-        border = if (visuals.cardOutlines) BorderStroke(1.dp, c.separator.copy(alpha = 0.48f)) else null
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = Spacing.md, end = Spacing.xxs),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = c.labelTertiary,
-                modifier = Modifier.size(20.dp)
+            .minimumInteractiveComponentSize()
+            .pressScale(interaction, targetScale = 0.94f)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
             )
-            Spacer(Modifier.width(Spacing.xs))
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.accounts_search_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.labelTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.labelPrimary),
-                    cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_search_input")
-                )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.testTag("home_search_clear")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.cd_clear_search),
-                        tint = c.labelSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .height(32.dp)
+                .clip(shape)
+                .background(bg)
+                .padding(horizontal = 15.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.accounts_open),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = fg,
+                maxLines = 1
+            )
         }
     }
 }
@@ -433,6 +409,7 @@ private fun HomeManagedAppCard(
     onLaunch: () -> Unit,
     onOpenManage: () -> Unit,
     onQuickAddAccount: () -> Unit,
+    onOpenProbe: () -> Unit,
     onSwitchAccount: (AccountSlot) -> Unit,
     onReturnToMain: () -> Unit,
     onOpenAccountActions: (AccountSlot) -> Unit,
@@ -446,24 +423,25 @@ private fun HomeManagedAppCard(
         SizeCacheStore.formatBytes(activeSlot?.cachedSizeBytes ?: -1L)
     }
     val isOnSecondary = app.activeSlotId != "main"
-    val statusDotColor = when {
-        app.isFrozen -> c.warning
-        isOnSecondary -> c.success
-        else -> c.accent
+    val secondaryLabel = stringResource(R.string.accounts_secondary_active)
+    val subtitleText = when {
+        app.isFrozen && activeSize.isNotBlank() -> "Frozen · $activeSize"
+        app.isFrozen -> "Frozen"
+        isOnSecondary && activeSize.isNotBlank() -> "$secondaryLabel · $activeSize"
+        isOnSecondary -> secondaryLabel
+        activeSize.isNotBlank() -> activeSize
+        else -> "${app.slots.size} account${if (app.slots.size == 1) "" else "s"}"
     }
-    val statusLine = buildString {
-        if (app.isFrozen) append("Frozen · ")
-        append(activeSlot?.name ?: "Main")
-        if (activeSize.isNotBlank()) append(" · $activeSize")
-    }
+    val showStatusDot = app.isFrozen || isOnSecondary
+    val statusDotColor = if (app.isFrozen) c.warning else c.success
 
     GroupedCard(modifier = modifier) {
-        // Top row: App identity, live status dot, direct Open button, subtle Manage menu
+        // Top row: App icon, full untrimmed title + crisp single-line metadata, compact Open pill, subtle Manage menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("app_section_${app.packageName}")
-                .padding(start = Spacing.md, end = Spacing.xxs, top = Spacing.sm, bottom = Spacing.xs),
+                .padding(start = Spacing.md, end = 4.dp, top = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val iconModifier = if (sharedTransitionScope != null && animatedContentScope != null) {
@@ -478,10 +456,10 @@ private fun HomeManagedAppCard(
             AppIconView(
                 bitmap = icon,
                 label = app.label,
-                size = 46.dp,
+                size = 44.dp,
                 modifier = iconModifier
             )
-            Spacer(Modifier.width(Spacing.sm))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = app.label,
@@ -494,49 +472,35 @@ private fun HomeManagedAppCard(
                 Spacer(Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
-                    )
+                    if (showStatusDot) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                    }
                     Text(
-                        text = statusLine,
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (app.isFrozen) c.warning else c.labelSecondary,
+                        color = when {
+                            app.isFrozen -> c.warning
+                            isOnSecondary -> c.success
+                            else -> c.labelSecondary
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(Spacing.xs))
-            FilledTonalButton(
-                onClick = onLaunch,
+            Spacer(Modifier.width(6.dp))
+            AppStoreOpenPill(
                 enabled = !app.isFrozen && switchProgress == null,
-                shape = RoundedCornerShape(Radii.pill),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = c.accentContainer.copy(alpha = if (c.isDark) 0.72f else 0.82f),
-                    contentColor = c.onAccentContainer
-                ),
-                modifier = Modifier
-                    .heightIn(min = Spacing.touchMin)
-                    .testTag("home_open_${app.packageName}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = stringResource(R.string.accounts_open),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+                onClick = onLaunch,
+                testTag = "home_open_${app.packageName}"
+            )
             IconButton(
                 onClick = onOpenManage,
                 modifier = Modifier.testTag("manage_${app.packageName}")
@@ -544,16 +508,17 @@ private fun HomeManagedAppCard(
                 Icon(
                     imageVector = Icons.Rounded.MoreHoriz,
                     contentDescription = stringResource(R.string.cd_manage_app),
-                    tint = c.labelSecondary
+                    tint = c.labelSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
 
-        // Bottom strip: horizontal one-tap account switcher pills + Add pill
+        // Bottom strip: sleek proportional one-tap account switcher pills + consistent Add pill
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp, bottom = Spacing.sm),
+                .padding(bottom = 8.dp),
             contentPadding = PaddingValues(horizontal = Spacing.md),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -575,13 +540,12 @@ private fun HomeManagedAppCard(
                     testTag = "account_row_${app.packageName}_${slot.id}"
                 )
             }
-            if (canMutate) {
-                item(key = "add_${app.packageName}") {
-                    AddAccountPill(
-                        onClick = onQuickAddAccount,
-                        testTag = "home_add_account_${app.packageName}"
-                    )
-                }
+            item(key = "add_${app.packageName}") {
+                AddAccountPill(
+                    enabled = canMutate,
+                    onClick = if (canMutate) onQuickAddAccount else onOpenProbe,
+                    testTag = "home_add_account_${app.packageName}"
+                )
             }
         }
 
@@ -626,7 +590,7 @@ private fun HomeManagedAppCard(
                         imageVector = Icons.Rounded.RestartAlt,
                         contentDescription = null,
                         tint = c.accent,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -662,7 +626,7 @@ private fun AccountSwitcherPill(
         targetValue = when {
             isSwitching -> c.accentContainer
             isActive -> c.accent
-            else -> c.surfaceSecondary.copy(alpha = if (c.isDark) 0.78f else 0.88f)
+            else -> c.surfaceSecondary.copy(alpha = if (c.isDark) 0.80f else 0.90f)
         },
         animationSpec = if (reduced) tween(0) else tween(Motion.FADE_MED_MS),
         label = "pill_bg"
@@ -677,102 +641,129 @@ private fun AccountSwitcherPill(
         label = "pill_fg"
     )
     val pulseScale by animateFloatAsState(
-        targetValue = if (isActive && showVerifiedPulse && !reduced) 1.06f else 1f,
+        targetValue = if (isActive && showVerifiedPulse && !reduced) 1.05f else 1f,
         animationSpec = if (reduced) tween(0) else if (showVerifiedPulse) Motion.emphasisSpring else tween(Motion.FADE_SHORT_MS),
         label = "pill_pulse"
     )
 
     val shape = RoundedCornerShape(Radii.pill)
-    Row(
+    Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .scale(pulseScale)
-            .heightIn(min = Spacing.touchMin)
-            .testTag(testTag)
-            .pressScale(interaction, targetScale = 0.96f)
-            .clip(shape)
-            .background(pillBg)
-            .then(
-                if (isSwitching) {
-                    Modifier.border(1.dp, c.accent.copy(alpha = 0.55f), shape)
-                } else Modifier
-            )
+            .pressScale(interaction, targetScale = 0.95f)
             .combinedClickable(
                 interactionSource = interaction,
-                indication = androidx.compose.material3.ripple(),
+                indication = null,
                 onClick = onTap,
                 onLongClick = onLongPress
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
-        if (isSwitching) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
-                strokeWidth = 2.dp,
-                color = c.accent
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (isActive) onAccent else slotColor)
-                    .then(
-                        if (isActive) {
-                            Modifier.border(1.5.dp, slotColor.copy(alpha = 0.75f), CircleShape)
-                        } else Modifier
+        Row(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(shape)
+                .background(pillBg)
+                .then(
+                    if (isSwitching) {
+                        Modifier.border(1.dp, c.accent.copy(alpha = 0.55f), shape)
+                    } else Modifier
+                )
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            when {
+                isSwitching -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 2.dp,
+                        color = c.accent
                     )
+                }
+                isActive -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = onAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(slotColor)
+                    )
+                }
+            }
+            Text(
+                text = if (isSwitching && !switchStageLabel.isNullOrBlank()) switchStageLabel else slot.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = pillContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Text(
-            text = if (isSwitching && !switchStageLabel.isNullOrBlank()) switchStageLabel else slot.name,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-            color = pillContent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
 @Composable
 private fun AddAccountPill(
+    enabled: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
     val c = TwinTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(Radii.pill)
-    Row(
+    val bg = if (enabled) {
+        c.accent.copy(alpha = if (c.isDark) 0.14f else 0.10f)
+    } else {
+        c.surfaceSecondary.copy(alpha = if (c.isDark) 0.55f else 0.72f)
+    }
+    val fg = if (enabled) c.accent else c.labelTertiary
+
+    Box(
         modifier = Modifier
-            .heightIn(min = Spacing.touchMin)
-            .testTag(testTag)
-            .pressScale(interaction, targetScale = 0.96f)
-            .clip(shape)
-            .background(c.accentContainer.copy(alpha = if (c.isDark) 0.45f else 0.62f))
-            .border(1.dp, c.accent.copy(alpha = 0.28f), shape)
+            .minimumInteractiveComponentSize()
+            .pressScale(interaction, targetScale = 0.95f)
             .clickable(
                 interactionSource = interaction,
-                indication = androidx.compose.material3.ripple(),
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Add,
-            contentDescription = stringResource(R.string.accounts_add_slot),
-            tint = c.accent,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(
-            text = stringResource(R.string.accounts_add_short),
-            style = MaterialTheme.typography.labelLarge,
-            color = c.accent
-        )
+        Row(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(shape)
+                .background(bg)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = stringResource(R.string.accounts_add_slot),
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = stringResource(R.string.accounts_add_short),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -792,64 +783,56 @@ fun AccountSlotRow(
     val interaction = remember { MutableInteractionSource() }
     val c = TwinTheme.colors
     val checkScale by animateFloatAsState(
-        targetValue = if (isActive && showVerifiedPulse && !reduced) 1.14f else 1f,
+        targetValue = if (isActive && showVerifiedPulse && !reduced) 1.18f else 1f,
         animationSpec = if (reduced) tween(0) else if (showVerifiedPulse) Motion.emphasisSpring else tween(Motion.FADE_SHORT_MS),
         label = "verified_check_scale"
     )
     val rowBg by animateColorAsState(
         targetValue = when {
-            isSwitching -> c.accentContainer.copy(alpha = 0.55f)
-            isActive -> c.accentContainer.copy(alpha = if (c.isDark) 0.42f else 0.55f)
+            isSwitching -> c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f)
+            isActive -> c.accent.copy(alpha = if (c.isDark) 0.11f else 0.08f)
             else -> Color.Transparent
         },
         animationSpec = if (reduced) tween(0) else tween(Motion.FADE_MED_MS),
         label = "slot_row_bg"
     )
     val sizeText = SizeCacheStore.formatBytes(slot.cachedSizeBytes)
-    val rowShape = RoundedCornerShape(18.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 62.dp)
+            .heightIn(min = 58.dp)
             .testTag(testTag)
-            .pressScale(interaction, targetScale = 0.98f)
-            .clip(rowShape)
             .background(rowBg)
-            .then(
-                if (isActive || isSwitching) {
-                    Modifier.border(1.dp, c.accent.copy(alpha = 0.32f), rowShape)
-                } else Modifier
-            )
             .combinedClickable(
                 interactionSource = interaction,
                 indication = androidx.compose.material3.ripple(),
                 onClick = onTap,
                 onLongClick = onMore
             )
-            .padding(start = Spacing.sm, end = Spacing.xxs, top = Spacing.xs, bottom = Spacing.xs),
+            .padding(start = Spacing.md, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AccountAvatar(
             name = slot.name,
             colorKey = slot.colorKey,
-            size = 40.dp,
+            size = 38.dp,
             highlighted = isActive
         )
-        Spacer(Modifier.width(Spacing.sm))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = slot.name,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                 color = c.labelPrimary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             val metaLine = when {
                 isSwitching && !switchStageLabel.isNullOrBlank() -> switchStageLabel
-                isActive && sizeText.isNotBlank() -> "Running · $sizeText"
-                isActive -> "Active account"
+                isActive && sizeText.isNotBlank() -> "Active · $sizeText"
+                isActive -> "Active"
                 sizeText.isNotBlank() -> "Parked · $sizeText"
                 else -> "Tap to switch"
             }
@@ -861,7 +844,7 @@ fun AccountSlotRow(
                     isActive -> c.success
                     else -> c.labelSecondary
                 },
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -870,44 +853,28 @@ fun AccountSlotRow(
             CircularProgressIndicator(
                 modifier = Modifier
                     .padding(horizontal = Spacing.xs)
-                    .size(20.dp),
-                strokeWidth = 2.2.dp,
+                    .size(18.dp),
+                strokeWidth = 2.dp,
                 color = c.accent
             )
         }
         AnimatedVisibility(visible = !isSwitching && isActive) {
-            Surface(
-                shape = RoundedCornerShape(Radii.pill),
-                color = c.accent.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, c.accent.copy(alpha = 0.35f)),
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = stringResource(R.string.accounts_active),
+                tint = c.accent,
                 modifier = Modifier
-                    .padding(end = Spacing.xxs)
+                    .padding(end = 2.dp)
                     .scale(checkScale)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.accounts_active),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.accent
-                    )
-                }
-            }
+                    .size(20.dp)
+            )
         }
         IconButton(onClick = onMore) {
             Icon(
                 imageVector = Icons.Rounded.MoreHoriz,
                 contentDescription = stringResource(R.string.cd_account_options),
-                tint = c.labelSecondary
+                tint = c.labelSecondary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

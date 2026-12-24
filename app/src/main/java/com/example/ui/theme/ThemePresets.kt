@@ -80,13 +80,13 @@ object TwinThemePresets {
             id = "midnight",
             name = "Midnight",
             dark = ThemePalette(
-                primary = 0xFF82B1FF,
-                secondary = 0xFF64FFDA,
+                primary = 0xFF7EB3FF,
+                secondary = 0xFF5CE1C6,
                 tertiary = 0xFFFF8A80,
                 background = 0xFF060913,
-                surface = 0xFF11182A,
-                headerStart = 0xFF0D1B3D,
-                headerEnd = 0xFF2962FF
+                surface = 0xFF131722,
+                headerStart = 0xFF0A1429,
+                headerEnd = 0xFF1C3B75
             ),
             light = ThemePalette(
                 primary = 0xFF2962FF,
@@ -95,7 +95,7 @@ object TwinThemePresets {
                 background = 0xFFF0F4FF,
                 surface = 0xFFFFFFFF,
                 headerStart = 0xFF0D1B3D,
-                headerEnd = 0xFF2962FF
+                headerEnd = 0xFF1E4499
             )
         ),
         TwinThemePreset(

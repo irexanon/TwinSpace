@@ -137,14 +137,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val _appIcons = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val appIcons: StateFlow<Map<String, Bitmap>> = _appIcons.asStateFlow()
 
-    private val _uiState = MutableStateFlow(
-        TwinSpaceUiState(
-            probeGate = CompatibilityProbe.loadProbeGate(appContext),
-            rebootState = CompatibilityProbe.loadRebootState(appContext),
-            legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext),
-            sizeCache = sizeCacheStore.loadAll()
-        )
-    )
+    private val _uiState = MutableStateFlow(TwinSpaceUiState())
     val uiState: StateFlow<TwinSpaceUiState> = _uiState.asStateFlow()
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
@@ -219,17 +212,26 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun bootstrap() {
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isInitializing = true,
-                    probeGate = CompatibilityProbe.loadProbeGate(appContext),
-                    rebootState = CompatibilityProbe.loadRebootState(appContext),
-                    legacyComExampleInstalled = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
-                )
-            }
+            _uiState.update { it.copy(isInitializing = true) }
             try {
-                val rootOk = AdvancedAppTools.isRootAvailable()
-                val provider = if (rootOk) RootClient.detectProviderViaLibsu() else ""
+                val (gate, reboot, legacy, cachedSizes) = withContext(Dispatchers.IO) {
+                    val g = CompatibilityProbe.loadProbeGate(appContext)
+                    val r = CompatibilityProbe.loadRebootState(appContext)
+                    val l = TwinSpaceEngineProvider.isLegacyComExampleInstalled(appContext)
+                    val s = sizeCacheStore.loadAll()
+                    arrayOf(g, r, l, s)
+                }
+                @Suppress("UNCHECKED_CAST")
+                _uiState.update {
+                    it.copy(
+                        probeGate = gate as ProbeGateState,
+                        rebootState = reboot as RebootPersistenceState?,
+                        legacyComExampleInstalled = legacy as Boolean,
+                        sizeCache = cachedSizes as Map<String, Long>
+                    )
+                }
+                val rootOk = withContext(Dispatchers.IO) { AdvancedAppTools.isRootAvailable() }
+                val provider = if (rootOk) withContext(Dispatchers.IO) { RootClient.detectProviderViaLibsu() } else ""
                 _uiState.update { it.copy(rootGranted = rootOk, rootProvider = provider) }
 
                 if (rootOk) {
@@ -590,8 +592,10 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun prepareRebootProbe() {
         viewModelScope.launch {
-            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
-            val res = CompatibilityProbe.prepareRebootCheck(appContext, service)
+            val res = withContext(Dispatchers.IO) {
+                val service = RootClient.getService(appContext).getOrNull() ?: return@withContext null
+                CompatibilityProbe.prepareRebootCheck(appContext, service)
+            } ?: return@launch
             if (res.isSuccess) {
                 _uiState.update { it.copy(rebootState = res.getOrNull()) }
                 _events.emit(UiEvent.Message("Test files placed. Restart your phone, then tap Verify."))
@@ -607,11 +611,15 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun verifyRebootProbe() {
         viewModelScope.launch {
-            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
-            val res = CompatibilityProbe.verifyRebootCheck(appContext, service)
-            if (res.isSuccess) {
+            val pair = withContext(Dispatchers.IO) {
+                val service = RootClient.getService(appContext).getOrNull() ?: return@withContext null
+                val res = CompatibilityProbe.verifyRebootCheck(appContext, service)
+                val gate = if (res.isSuccess) CompatibilityProbe.loadProbeGate(appContext) else null
+                res to gate
+            } ?: return@launch
+            val (res, gate) = pair
+            if (res.isSuccess && gate != null) {
                 val report = res.getOrNull()
-                val gate = CompatibilityProbe.loadProbeGate(appContext)
                 _uiState.update { it.copy(rebootVerifyReport = report, probeGate = gate) }
                 if (report?.didReboot == true && gate.canMutateAccounts) {
                     _events.emit(UiEvent.ConfirmHaptic)
@@ -630,8 +638,10 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cleanupRebootProbe() {
         viewModelScope.launch {
-            val service = RootClient.getService(appContext).getOrNull() ?: return@launch
-            val res = CompatibilityProbe.cleanupRebootCheck(appContext, service)
+            val res = withContext(Dispatchers.IO) {
+                val service = RootClient.getService(appContext).getOrNull() ?: return@withContext null
+                CompatibilityProbe.cleanupRebootCheck(appContext, service)
+            } ?: return@launch
             _uiState.update { it.copy(rebootState = null, rebootVerifyReport = null) }
             _events.emit(UiEvent.Message(res.getOrElse { it.message ?: "Cleanup finished" }))
         }
@@ -1034,7 +1044,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadPrivacyForApp(app: ManagedAppRecord) {
         viewModelScope.launch {
-            val (notif, bg, clip) = AdvancedAppTools.queryAppOpsState(app.packageName)
+            val (notif, bg, clip) = withContext(Dispatchers.IO) {
+                AdvancedAppTools.queryAppOpsState(app.packageName)
+            }
             _uiState.update {
                 it.copy(
                     privacyMap = it.privacyMap + (app.packageName to AppPrivacyUi(
@@ -1062,13 +1074,17 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     _events.emit(UiEvent.Error(AppErrorUi(guard.title, guard.detail, guard.nextStep, guard.diagnosticReport)))
                     return@launch
                 }
-                val res = bundle.globalLock.withLock {
-                    AdvancedAppTools.setPackageFrozen(app.packageName, !app.isFrozen)
+                val res = withContext(Dispatchers.IO) {
+                    bundle.globalLock.withLock {
+                        AdvancedAppTools.setPackageFrozen(app.packageName, !app.isFrozen)
+                    }
                 }
                 if (res.isSuccess) {
+                    _events.emit(UiEvent.ConfirmHaptic)
                     _events.emit(UiEvent.Message(if (app.isFrozen) "App unfrozen" else "App frozen"))
                     refreshAll()
                 } else {
+                    _events.emit(UiEvent.RejectHaptic)
                     _events.emit(UiEvent.Error(AppErrorUi("Action failed", res.exceptionOrNull()?.message.orEmpty(), "Try again.")))
                 }
             } else {
@@ -1080,11 +1096,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun forceStopApp(packageName: String) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext)
-            val res = if (bundle != null) {
-                bundle.globalLock.withLock { AdvancedAppTools.forceStop(packageName) }
-            } else {
-                AdvancedAppTools.forceStop(packageName)
+            val res = withContext(Dispatchers.IO) {
+                if (bundle != null) {
+                    bundle.globalLock.withLock { AdvancedAppTools.forceStop(packageName) }
+                } else {
+                    AdvancedAppTools.forceStop(packageName)
+                }
             }
+            _events.emit(if (res.isSuccess) UiEvent.ConfirmHaptic else UiEvent.RejectHaptic)
             _events.emit(UiEvent.Message(if (res.isSuccess) "App stopped" else "Could not stop app"))
         }
     }
@@ -1093,11 +1112,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext)
             val pkgs = _uiState.value.managedApps.map { it.packageName }
-            val count = if (bundle != null) {
-                bundle.globalLock.withLock { AdvancedAppTools.forceStopMany(pkgs) }
-            } else {
-                AdvancedAppTools.forceStopMany(pkgs)
+            val count = withContext(Dispatchers.IO) {
+                if (bundle != null) {
+                    bundle.globalLock.withLock { AdvancedAppTools.forceStopMany(pkgs) }
+                } else {
+                    AdvancedAppTools.forceStopMany(pkgs)
+                }
             }
+            _events.emit(UiEvent.ConfirmHaptic)
             _events.emit(UiEvent.Message("Stopped $count managed apps"))
         }
     }
@@ -1124,7 +1146,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleNetworkBlock(app: ManagedAppRecord, blocked: Boolean) {
         viewModelScope.launch {
-            val res = AdvancedAppTools.setNetworkBlocked(app.uid, blocked)
+            val res = withContext(Dispatchers.IO) {
+                AdvancedAppTools.setNetworkBlocked(app.uid, blocked)
+            }
             if (res.isSuccess) {
                 _uiState.update { state ->
                     val prev = state.privacyMap[app.packageName] ?: AppPrivacyUi(app.packageName)
@@ -1132,6 +1156,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 refreshAll()
             } else {
+                _events.emit(UiEvent.RejectHaptic)
                 _events.emit(UiEvent.Message(res.exceptionOrNull()?.message ?: "Firewall failed"))
             }
         }
@@ -1139,7 +1164,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setAppOp(packageName: String, op: String, restricted: Boolean) {
         viewModelScope.launch {
-            val res = AdvancedAppTools.setAppOp(packageName, op, restricted)
+            val res = withContext(Dispatchers.IO) {
+                AdvancedAppTools.setAppOp(packageName, op, restricted)
+            }
             if (res.isSuccess) {
                 _uiState.update { state ->
                     val prev = state.privacyMap[packageName] ?: AppPrivacyUi(packageName)
@@ -1152,6 +1179,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     state.copy(privacyMap = state.privacyMap + (packageName to next))
                 }
             } else {
+                _events.emit(UiEvent.RejectHaptic)
                 _events.emit(UiEvent.Message(res.exceptionOrNull()?.message ?: "Setting failed"))
             }
         }
