@@ -33,6 +33,8 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 private const val TAU = 6.2831855f
+private val SPACE_DARK_TINTS = arrayOf(Color.White, Color(0xFFCAD8FF), Color(0xFFFFE3BD))
+private val SPACE_LIGHT_TINTS = arrayOf(Color(0xFF1D1B30), Color(0xFF2B4380), Color(0xFF6B4D2B))
 
 private fun fract(v: Float) = v - floor(v)
 
@@ -186,11 +188,7 @@ private fun DrawScope.drawSpace(
     val h = size.height
     val dp = density
     val k = if (dark) 0.9f else 0.65f
-    val tints = if (dark) {
-        arrayOf(Color.White, Color(0xFFCAD8FF), Color(0xFFFFE3BD))
-    } else {
-        arrayOf(ink, Color(0xFF2B4380), Color(0xFF6B4D2B))
-    }
+    val tints = if (dark) SPACE_DARK_TINTS else SPACE_LIGHT_TINTS
 
     for (i in 0 until dust.count) {
         val x = dust.x[i] * w

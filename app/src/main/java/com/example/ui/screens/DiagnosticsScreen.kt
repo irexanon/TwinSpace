@@ -99,7 +99,7 @@ fun DiagnosticsScreen(
                         actionLabel = "Copy diagnostic report",
                         onAction = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Recovery Report", recoveryNeeded.diagnosticReport))
+                            cm.setPrimaryClip(ClipData.newPlainText("HollowSpace Recovery Report", recoveryNeeded.diagnosticReport))
                             onCopiedReport()
                         },
                         testTag = "diagnostics_recovery_needed_banner"
@@ -185,7 +185,7 @@ fun DiagnosticsScreen(
                                             "[${it.timestamp}] ${if (it.success) "OK" else "FAIL"} ${it.action} ${it.detail}"
                                         }
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Log", text))
+                                        cm.setPrimaryClip(ClipData.newPlainText("HollowSpace Log", text))
                                         onCopiedLogs()
                                     },
                                     modifier = Modifier

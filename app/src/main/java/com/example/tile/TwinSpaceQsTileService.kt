@@ -16,7 +16,7 @@ class TwinSpaceQsTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
-            label = "TwinSpace"
+            label = "HollowSpace"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = "Switch account"
             }

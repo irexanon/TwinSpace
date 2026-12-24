@@ -59,6 +59,7 @@ class BackupEngine(
         private const val SALT_LEN = 32
         private const val NONCE_LEN = 12
         private const val GCM_TAG_BITS = 128
+        const val MIN_NEW_PASSWORD_LENGTH = 8
 
         private const val REC_MANIFEST: Byte = 'M'.code.toByte()
         private const val REC_DIR: Byte = 'D'.code.toByte()
@@ -74,10 +75,11 @@ class BackupEngine(
         outputStream: OutputStream,
         onProgress: (VaultProgress) -> Unit = {}
     ): EngineResult<BackupManifest> = globalLock.withLock {
-        if (password.size < 6) {
+        if (password.size < MIN_NEW_PASSWORD_LENGTH) {
+            password.fill('\u0000')
             return@withLock EngineResult.Err(
                 "Password too short",
-                "Use at least 6 characters to protect your backup.",
+                "Use at least $MIN_NEW_PASSWORD_LENGTH characters to protect your backup.",
                 "Choose a stronger password and try again."
             )
         }
@@ -680,7 +682,7 @@ class BackupEngine(
             raw.write(it)
         }
         val magic = readBytesExact(4)
-        require(magic.contentEquals(MAGIC)) { "Not a TwinSpace encrypted backup file" }
+        require(magic.contentEquals(MAGIC)) { "Not a HollowSpace encrypted backup file" }
         val ver = ByteBuffer.wrap(readBytesExact(2)).short
         require(ver == FORMAT_VERSION) { "Unsupported backup format version: $ver" }
         val kdfLen = readBytesExact(1)[0].toInt() and 0xFF

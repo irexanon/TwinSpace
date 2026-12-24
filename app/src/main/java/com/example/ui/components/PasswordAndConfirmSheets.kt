@@ -35,15 +35,16 @@ fun PasswordSheet(
     description: String,
     actionLabel: String,
     requireConfirm: Boolean = false,
+    minLength: Int = if (requireConfirm) 8 else 1,
     onDismiss: () -> Unit,
     onSubmit: (CharArray) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pw by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
-    val pwTooShort = pw.isNotEmpty() && pw.length < 6
+    val pwTooShort = pw.isNotEmpty() && pw.length < minLength
     val confirmMismatch = requireConfirm && confirm.isNotEmpty() && confirm != pw
-    val valid = pw.length >= 6 && (!requireConfirm || pw == confirm)
+    val valid = pw.length >= minLength && (!requireConfirm || pw == confirm)
     val c = TwinTheme.colors
 
     ModalBottomSheet(
@@ -65,12 +66,14 @@ fun PasswordSheet(
             OutlinedTextField(
                 value = pw,
                 onValueChange = { pw = it },
-                label = { Text("Password (6+ characters)") },
+                label = {
+                    Text(if (minLength > 1) "Password ($minLength+ characters)" else "Password")
+                },
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 singleLine = true,
                 isError = pwTooShort,
-                supportingText = if (pwTooShort) ({ Text("Enter at least 6 characters") }) else null,
+                supportingText = if (pwTooShort) ({ Text("Enter at least $minLength characters") }) else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("backup_password_input")

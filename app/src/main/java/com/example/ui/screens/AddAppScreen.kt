@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,17 +92,19 @@ fun AddAppScreen(
             top = Spacing.xs,
             bottom = Spacing.xxl
         ),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item(key = "title") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     shape = CircleShape,
                     color = c.surface.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.45f))
+                    border = if (visuals.cardOutlines) BorderStroke(1.dp, c.separator.copy(alpha = 0.45f)) else null
                 ) {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("add_app_back")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
@@ -131,7 +133,8 @@ fun AddAppScreen(
                     body = probeBlockReason,
                     tone = BannerTone.WARNING,
                     actionLabel = stringResource(R.string.banner_probe_action),
-                    onAction = onOpenProbe
+                    onAction = onOpenProbe,
+                    modifier = Modifier.padding(bottom = Spacing.sm)
                 )
             }
         }
@@ -155,16 +158,17 @@ fun AddAppScreen(
                     focusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
                     unfocusedContainerColor = c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 1f),
                     focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.separator.copy(alpha = 0.55f)
+                    unfocusedBorderColor = c.separator.copy(alpha = if (visuals.cardOutlines) 0.55f else 0.25f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = Spacing.sm)
                     .testTag("add_app_search")
             )
         }
 
         item(key = "sys_toggle") {
-            GroupedCard {
+            GroupedCard(modifier = Modifier.padding(bottom = Spacing.sm)) {
                 ToggleRow(
                     title = stringResource(R.string.add_show_system),
                     checked = showSystemApps,
@@ -177,7 +181,7 @@ fun AddAppScreen(
         if (isLoading && installedApps.isEmpty()) {
             item(key = "loading") {
                 GroupedCard {
-                    repeat(5) { idx ->
+                    repeat(6) { idx ->
                         if (idx > 0) HairlineDivider()
                         SkeletonRow()
                     }
@@ -192,12 +196,31 @@ fun AddAppScreen(
                 )
             }
         } else {
-            item(key = "list_card") {
-                GroupedCard {
-                    filtered.forEachIndexed { idx, app ->
-                        LaunchedEffect(app.packageName) { onRequestIcon(app.packageName) }
-                        if (idx > 0) HairlineDivider(startIndent = 68.dp)
-                        val alreadyAdded = app.managedAccountCount > 0
+            // Virtualized rows keep scrolling and opening silky even with 300+ installed apps.
+            itemsIndexed(
+                items = filtered,
+                key = { _, app -> app.packageName },
+                contentType = { _, _ -> "installed_app_row" }
+            ) { idx, app ->
+                LaunchedEffect(app.packageName) { onRequestIcon(app.packageName) }
+                val isFirst = idx == 0
+                val isLast = idx == filtered.lastIndex
+                val rowShape = RoundedCornerShape(
+                    topStart = if (isFirst) Radii.xl else 0.dp,
+                    topEnd = if (isFirst) Radii.xl else 0.dp,
+                    bottomStart = if (isLast) Radii.xl else 0.dp,
+                    bottomEnd = if (isLast) Radii.xl else 0.dp
+                )
+                val alreadyAdded = app.managedAccountCount > 0
+                val surfaceColor = c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 1f)
+
+                Surface(
+                    shape = rowShape,
+                    color = surfaceColor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (!isFirst) HairlineDivider(startIndent = 68.dp)
                         GroupedRow(
                             title = app.label,
                             subtitle = if (alreadyAdded) {
@@ -210,8 +233,7 @@ fun AddAppScreen(
                                 if (alreadyAdded) {
                                     Surface(
                                         shape = RoundedCornerShape(Radii.pill),
-                                        color = c.successContainer,
-                                        border = BorderStroke(1.dp, c.success.copy(alpha = 0.35f))
+                                        color = c.successContainer
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -255,6 +277,6 @@ fun AddAppScreen(
             }
         }
 
-        item { Spacer(Modifier.height(Spacing.sm)) }
+        item(key = "bottom_spacer") { Spacer(Modifier.height(Spacing.md)) }
     }
 }

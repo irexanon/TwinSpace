@@ -14,24 +14,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +53,7 @@ import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBanner
+import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
 import com.example.viewmodel.SwitchProgressUi
@@ -66,6 +74,9 @@ fun AppDetailScreen(
     onAccountActions: (AccountSlot) -> Unit,
     onOpenAdvancedControls: () -> Unit,
     onRemoveApp: () -> Unit,
+    showRevertedToMainNotice: Boolean = false,
+    onDismissRevertedNotice: () -> Unit = {},
+    onReturnToMain: () -> Unit = {},
     probeBlockReason: String? = null,
     onOpenProbe: () -> Unit = {}
 ) {
@@ -116,13 +127,30 @@ fun AppDetailScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val modeBadge = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) "Safe Bind-Mount" else "Stealth Rename"
+                    val subtitleText = buildString {
+                        append("${app.slots.size} account${if (app.slots.size == 1) "" else "s"}")
+                        if (app.switchMode == SwitchEngineMode.RENAME) append(" · Legacy Rename")
+                    }
                     Text(
-                        text = "${app.slots.size} account${if (app.slots.size == 1) "" else "s"} · $modeBadge",
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = c.labelSecondary
                     )
                 }
+            }
+        }
+
+        if (showRevertedToMainNotice && app.switchMode == SwitchEngineMode.BIND_MOUNT && app.activeSlotId == "main") {
+            item(key = "reverted_main_notice") {
+                StatusBanner(
+                    title = stringResource(R.string.banner_reverted_main_title),
+                    body = stringResource(R.string.banner_reverted_main_body),
+                    tone = BannerTone.INFO,
+                    actionLabel = "Dismiss",
+                    onAction = onDismissRevertedNotice,
+                    testTag = "detail_banner_reverted_to_main",
+                    modifier = Modifier.padding(horizontal = Spacing.md)
+                )
             }
         }
 
@@ -136,6 +164,44 @@ fun AppDetailScreen(
                     onAction = onOpenProbe,
                     modifier = Modifier.padding(horizontal = Spacing.md)
                 )
+            }
+        }
+
+        if (app.switchMode == SwitchEngineMode.BIND_MOUNT && app.activeSlotId != "main") {
+            item(key = "return_to_main") {
+                val isReturning = switchProgress != null &&
+                    switchProgress.packageName == app.packageName &&
+                    switchProgress.targetSlotId == "main"
+                OutlinedButton(
+                    onClick = onReturnToMain,
+                    enabled = canMutate && switchProgress == null,
+                    shape = RoundedCornerShape(Radii.md),
+                    border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.md)
+                        .heightIn(min = Spacing.touchMin)
+                        .testTag("return_to_main_button")
+                ) {
+                    if (isReturning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = c.accent
+                        )
+                        Spacer(Modifier.width(Spacing.xs))
+                        Text(stringResource(R.string.accounts_returning_to_main))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(Spacing.xs))
+                        Text(stringResource(R.string.action_return_to_main))
+                    }
+                }
             }
         }
 
@@ -222,9 +288,9 @@ fun AppDetailScreen(
 
         item(key = "footer") {
             val modeExplain = if (app.switchMode == SwitchEngineMode.BIND_MOUNT) {
-                "Safe Bind-Mount: Main stays in app storage; extra accounts stay safe in /data/local/.twinspace_vault across reboots and uninstalls."
+                "Main stays in app storage; extra accounts live in /data/local/.twinspace_vault. After reboot, this app always returns to Main."
             } else {
-                "Stealth Rename: folders swap on disk. Keep TwinSpace installed while accounts are parked."
+                "Legacy Rename app: folders swap on disk. Keep HollowSpace installed while accounts are parked."
             }
             Text(
                 text = "Package: ${app.packageName}" +

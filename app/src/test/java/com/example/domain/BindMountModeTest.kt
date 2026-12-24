@@ -115,10 +115,9 @@ class BindMountModeTest {
         h.fs.seedFileText("${h.paths.liveExt(pkg)}/photo.jpg", "MAIN_EXT", uid = uid)
 
         runBlocking {
-            assertTrue(
-                h.machine.enrollApp(pkg, includeExternalDefault = true, switchMode = SwitchEngineMode.BIND_MOUNT)
-                    is EngineResult.Ok
-            )
+            val enrolled = h.machine.enrollApp(pkg, includeExternalDefault = true)
+            assertTrue(enrolled is EngineResult.Ok)
+            assertEquals(SwitchEngineMode.BIND_MOUNT, (enrolled as EngineResult.Ok).value.switchMode)
         }
         if (!withAltSlot) return "main"
 
@@ -189,7 +188,14 @@ class BindMountModeTest {
 
         val rec = h.machine.reconcileBindMounts()
         assertTrue(rec is EngineResult.Ok)
-        assertEquals(1, (rec as EngineResult.Ok).value)
+        assertEquals(listOf(pkg), (rec as EngineResult.Ok).value)
+        // Fail-safe rule: never auto re-mounts after reboot!
+        assertTrue(h.fs.zygoteMounts.isEmpty())
+
+        // Idempotent on second reconcile: no duplicate reverted notice
+        val recSecond = h.machine.reconcileBindMounts()
+        assertTrue(recSecond is EngineResult.Ok)
+        assertEquals(emptyList<String>(), (recSecond as EngineResult.Ok).value)
 
         val metaAfter = h.meta.read(pkg)!!
         assertEquals("main", metaAfter.activeSlotId)
@@ -238,9 +244,9 @@ class BindMountModeTest {
 
         // 2. Backup Work & restore into a new BIND_MOUNT slot
         val baos = ByteArrayOutputStream()
-        val exp = h.backup.exportBackup(pkg, workId, "pass123".toCharArray(), baos)
+        val exp = h.backup.exportBackup(pkg, workId, "pass1234".toCharArray(), baos)
         assertTrue("Backup export failed: $exp", exp is EngineResult.Ok)
-        val rest = h.backup.restoreBackupToNewSlot("pass123".toCharArray(), ByteArrayInputStream(baos.toByteArray()))
+        val rest = h.backup.restoreBackupToNewSlot("pass1234".toCharArray(), ByteArrayInputStream(baos.toByteArray()))
         assertTrue("Backup restore failed: $rest", rest is EngineResult.Ok)
         val restoredSlot = (rest as EngineResult.Ok).value.second
         assertEquals("WORK_CE", h.fs.readTextOrNull("${h.paths.bindSlotCe(pkg, restoredSlot.id)}/msgstore.db"))
@@ -389,7 +395,7 @@ class BindMountModeTest {
         // Reconcile must NOT falsely revert activeSlotId to "main" even though lstat(liveCe) == statInZygote(liveCe)!
         val rec = h.machine.reconcileBindMounts()
         assertTrue(rec is EngineResult.Ok)
-        assertEquals(0, (rec as EngineResult.Ok).value)
+        assertEquals(emptyList<String>(), (rec as EngineResult.Ok).value)
         assertEquals(workId, h.meta.read(pkg)!!.activeSlotId)
 
         // Operations targeting Main while Work is mounted must be safely blocked (never read/reset Work as Main!)
@@ -410,5 +416,90 @@ class BindMountModeTest {
         assertEquals(mainCeInode, h.fs.statInZygote(h.paths.liveCe(pkg)).toInode())
         assertEquals(mainCeInode, h.fs.lstat(h.paths.liveCe(pkg)).toInode())
         assertEquals("main", h.meta.read(pkg)!!.activeSlotId)
+    }
+
+    @Test
+    fun returnToMain_stopsApp_unmountsAllScopes_verifiesZygoteCeAndDe_neverAutoLaunches() = runBlocking {
+        val h = newHarness()
+        h.fs.mirrorMountsInHostNs = true
+        val workId = seedBindMountApp(h, withAltSlot = true)
+        val mainCeInode = h.fs.lstat(h.paths.liveCe(pkg)).toInode()!!
+        val mainDeInode = h.fs.lstat(h.paths.liveDe(pkg)).toInode()!!
+
+        assertTrue(h.machine.switchAccount(pkg, workId, launchAfter = false) is EngineResult.Ok)
+        h.fs.runningUids += uid
+        val stages = mutableListOf<SwitchStage>()
+        val launchesBefore = h.fs.launchCalls.get()
+        val forceStopsBefore = h.fs.forceStopCalls.get()
+
+        val res = h.machine.returnToMain(pkg) { stages += it }
+        assertTrue("returnToMain failed: $res", res is EngineResult.Ok)
+        assertTrue("Must disable & force-stop target app", h.fs.forceStopCalls.get() > forceStopsBefore)
+        assertFalse("Running UID must be stopped", h.fs.isProcessRunningForUid(uid))
+        assertEquals("returnToMain must NOT auto-launch target app", launchesBefore, h.fs.launchCalls.get())
+        assertTrue("All mounts must be removed", h.fs.zygoteMounts.isEmpty())
+        assertEquals(mainCeInode, h.fs.statInZygote(h.paths.liveCe(pkg)).toInode())
+        assertEquals(mainDeInode, h.fs.statInZygote(h.paths.liveDe(pkg)).toInode())
+        assertEquals("main", h.meta.read(pkg)!!.activeSlotId)
+        assertTrue(h.fs.enabled[pkg] == true)
+        assertNull(h.journal.read())
+        assertTrue(SwitchStage.VERIFIED in stages && SwitchStage.COMMITTED in stages)
+    }
+
+    @Test
+    fun returnToMain_unmountsEvenWhenOnlyDeIsHalfMounted_andBlocksIfAppStuckRunning() = runBlocking {
+        val h = newHarness()
+        val workId = seedBindMountApp(h, withAltSlot = true)
+        val mainDeInode = h.fs.lstat(h.paths.liveDe(pkg)).toInode()!!
+        val workDePath = h.paths.bindSlotDe(pkg, workId)
+        val workDeInode = h.fs.lstat(workDePath).toInode()!!
+
+        // Simulate half-mounted state: activeSlotId == "main" and liveCe unmounted, but liveDe still mounted to Work
+        h.fs.zygoteMounts[h.paths.liveDe(pkg)] = workDePath
+        assertEquals(workDeInode, h.fs.statInZygote(h.paths.liveDe(pkg)).toInode())
+
+        // If target app cannot be stopped, returnToMain refuses to unmount and re-enables app cleanly
+        h.fs.runningUids += uid
+        h.fs.forceProcessStuckRunning = true
+        val stuckRes = h.machine.returnToMain(pkg)
+        assertTrue("Expected Err when app stuck running", stuckRes is EngineResult.Err)
+        assertEquals(workDeInode, h.fs.statInZygote(h.paths.liveDe(pkg)).toInode())
+        assertTrue(h.fs.enabled[pkg] == true)
+        assertNull(h.journal.read())
+
+        // Once app can be stopped, returnToMain detects half-mounted DE and unmounts it cleanly
+        h.fs.forceProcessStuckRunning = false
+        val okRes = h.machine.returnToMain(pkg)
+        assertTrue("Expected Ok unmounting half-mounted DE, got $okRes", okRes is EngineResult.Ok)
+        assertEquals(mainDeInode, h.fs.statInZygote(h.paths.liveDe(pkg)).toInode())
+        assertTrue(h.fs.zygoteMounts.isEmpty())
+    }
+
+    @Test
+    fun returnToMain_crashAtEveryMutation_recoversSafelyWithoutDataLoss() = runBlocking {
+        val dry = newHarness()
+        val dryWorkId = seedBindMountApp(dry, withAltSlot = true, activeSlotId = "alt")
+        dry.fs.resetMutationCounter()
+        assertTrue(dry.machine.returnToMain(pkg) is EngineResult.Ok)
+        val total = dry.fs.mutationCount
+        assertTrue("Expected mutations during returnToMain", total > 0)
+
+        for (n in 1..total) {
+            val h = newHarness()
+            val wId = seedBindMountApp(h, withAltSlot = true, activeSlotId = "alt")
+            assertEquals(wId, h.meta.read(pkg)!!.activeSlotId)
+            h.fs.resetMutationCounter()
+            h.fs.crashAfterMutation = n
+            val ex = runCatching { h.machine.returnToMain(pkg) }.exceptionOrNull()
+            assertTrue("n=$n expected SimulatedCrashException, got $ex", ex is SimulatedCrashException)
+
+            val rep = h.recovery.recoverIfNeeded()
+            assertFalse("n=$n recovery must resolve cleanly: $rep", rep.recoveryNeeded)
+            assertTrue("n=$n journal cleared", h.journal.inspect() is JournalStore.JournalReadResult.Absent)
+            assertTrue("n=$n app re-enabled", h.fs.enabled[pkg] == true)
+            assertEquals("n=$n Main intact", "MAIN_CE", h.fs.readTextOrNull("${h.paths.liveCe(pkg)}/msgstore.db"))
+            assertEquals("n=$n Work intact", "WORK_CE", h.fs.readTextOrNull("${h.paths.bindSlotCe(pkg, wId)}/msgstore.db"))
+        }
+        assertEquals(dryWorkId.isNotBlank(), true)
     }
 }

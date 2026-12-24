@@ -31,16 +31,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +66,7 @@ import com.example.data.SizeCacheStore
 import com.example.domain.AccountSlot
 import com.example.domain.ManagedAppRecord
 import com.example.domain.ProbeGateState
+import com.example.domain.SwitchEngineMode
 import com.example.ui.components.AccountAvatar
 import com.example.ui.components.AppIconView
 import com.example.ui.components.BannerTone
@@ -89,6 +95,7 @@ fun AccountsScreen(
     rootServiceError: String? = null,
     recoveryBanner: String?,
     recoveryNeeded: RecoveryNeededUi? = null,
+    revertedToMainPackages: Set<String> = emptySet(),
     managedApps: List<ManagedAppRecord>,
     appIcons: Map<String, Bitmap>,
     switchProgress: SwitchProgressUi?,
@@ -100,15 +107,25 @@ fun AccountsScreen(
     onOpenAppearance: () -> Unit,
     onOpenProbe: () -> Unit,
     onDismissRecovery: () -> Unit,
+    onDismissRevertedNotice: () -> Unit = {},
     onCopyDiagnosticReport: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onAddApp: () -> Unit,
+    onQuickAddAccount: (ManagedAppRecord) -> Unit = {},
     onOpenAppDetail: (ManagedAppRecord) -> Unit,
     onSwitchAccount: (ManagedAppRecord, AccountSlot) -> Unit,
+    onReturnToMain: (ManagedAppRecord) -> Unit = {},
     onOpenAccountActions: (ManagedAppRecord, AccountSlot) -> Unit
 ) {
     val c = TwinTheme.colors
     val totalAccounts = remember(managedApps) { managedApps.sumOf { it.slots.size } }
+    val revertedApps = remember(managedApps, revertedToMainPackages) {
+        managedApps.filter {
+            it.switchMode == SwitchEngineMode.BIND_MOUNT &&
+                it.activeSlotId == "main" &&
+                it.packageName in revertedToMainPackages
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -214,6 +231,21 @@ fun AccountsScreen(
             }
         }
 
+        if (revertedApps.isNotEmpty() && !isLoading) {
+            item(key = "banner_reverted_main") {
+                val names = revertedApps.joinToString(", ") { it.label }
+                StatusBanner(
+                    title = "${stringResource(R.string.banner_reverted_main_title)} · $names",
+                    body = stringResource(R.string.banner_reverted_main_body),
+                    tone = BannerTone.INFO,
+                    actionLabel = "Dismiss",
+                    onAction = onDismissRevertedNotice,
+                    testTag = "banner_reverted_to_main",
+                    modifier = Modifier.padding(horizontal = Spacing.md)
+                )
+            }
+        }
+
         if (isLoading) {
             item(key = "skeleton") {
                 GroupedCard(modifier = Modifier.padding(horizontal = Spacing.md)) {
@@ -272,17 +304,38 @@ fun AccountsScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val activeName = app.slots.firstOrNull { it.id == app.activeSlotId }?.name
                             val sub = buildString {
                                 append("${app.slots.size} account${if (app.slots.size == 1) "" else "s"}")
+                                if (!activeName.isNullOrBlank()) append(" · $activeName")
                                 if (app.isFrozen) append(" · Frozen")
                             }
                             Text(
                                 text = sub,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (app.isFrozen) c.warning else c.labelSecondary,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (probeGate.canMutateFor(app.switchMode)) {
+                            FilledTonalIconButton(
+                                onClick = { onQuickAddAccount(app) },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = c.accentContainer.copy(alpha = 0.72f),
+                                    contentColor = c.onAccentContainer
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("home_add_account_${app.packageName}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.accounts_add_slot),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
                         }
                         FilledTonalButton(
                             onClick = { onOpenAppDetail(app) },
@@ -326,6 +379,48 @@ fun AccountsScreen(
                                 onMore = { onOpenAccountActions(app, slot) },
                                 testTag = "account_row_${app.packageName}_${slot.id}"
                             )
+                        }
+                    }
+
+                    if (app.switchMode == SwitchEngineMode.BIND_MOUNT && app.activeSlotId != "main") {
+                        val isReturningThis = switchProgress != null &&
+                            switchProgress.packageName == app.packageName &&
+                            switchProgress.targetSlotId == "main"
+                        HairlineDivider(startIndent = Spacing.md)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onReturnToMain(app) },
+                                enabled = switchProgress == null && probeGate.canMutateFor(app.switchMode),
+                                shape = RoundedCornerShape(Radii.md),
+                                border = BorderStroke(1.dp, c.accent.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = Spacing.touchMin)
+                                    .testTag("home_return_to_main_${app.packageName}")
+                            ) {
+                                if (isReturningThis) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = c.accent
+                                    )
+                                    Spacer(Modifier.width(Spacing.xs))
+                                    Text(stringResource(R.string.accounts_returning_to_main))
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(Spacing.xs))
+                                    Text(stringResource(R.string.action_return_to_main))
+                                }
+                            }
                         }
                     }
                 }

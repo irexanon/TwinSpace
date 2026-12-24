@@ -35,10 +35,15 @@ class SwitchStateMachine(
         EngineResult.Ok(report)
     }
 
-    suspend fun reconcileBindMounts(): EngineResult<Int> = globalLock.withLock {
+    /**
+     * Reconciles bind-mount metadata with actual Zygote mount state (never auto re-mounts).
+     * Returns the list of package names whose active account was reverted from a secondary
+     * account back to `"main"` (for example, after a device reboot).
+     */
+    suspend fun reconcileBindMounts(): EngineResult<List<String>> = globalLock.withLock {
         val guard = recoveryEngine.ensureSafeToProceed()
         if (guard is EngineResult.Err) return@withLock guard
-        var reconciled = 0
+        val revertedToMain = mutableListOf<String>()
         for (pkg in metadataStore.listManagedPackages()) {
             val meta = metadataStore.read(pkg) ?: continue
             if (meta.switchMode != SwitchEngineMode.BIND_MOUNT) continue
@@ -58,18 +63,24 @@ class SwitchStateMachine(
                     slots = meta.slots.map { it.copy(isActive = it.id == actualActiveId) }
                 )
                 if (metadataStore.write(updated) == FileSystem.ERR_OK) {
-                    reconciled++
+                    if (meta.activeSlotId != "main" && actualActiveId == "main") {
+                        revertedToMain += pkg
+                    }
                 }
             }
         }
-        EngineResult.Ok(reconciled)
+        EngineResult.Ok(revertedToMain)
     }
 
+    /**
+     * Enrolls a new app into TwinSpace. Bind-mount is the ONLY mode for new apps;
+     * legacy rename-mode code is kept solely to recover or safely handle existing rename-mode apps.
+     */
     suspend fun enrollApp(
         packageName: String,
-        includeExternalDefault: Boolean,
-        switchMode: SwitchEngineMode = SwitchEngineMode.RENAME
+        includeExternalDefault: Boolean
     ): EngineResult<AppMetadata> = globalLock.withLock {
+        val switchMode = SwitchEngineMode.BIND_MOUNT
         val safePkg = runCatching { Validators.validatePackageName(packageName) }
             .getOrElse { return@withLock EngineResult.Err("Invalid app ID", it.message.orEmpty(), "Pick an installed app from the list.") }
 
@@ -124,6 +135,21 @@ class SwitchStateMachine(
         } else null
         EngineResult.Ok(meta, warning = warning)
     }
+
+    /**
+     * Safely stops the target app, unmounts any active secondary bind-mount across namespaces,
+     * and verifies in the Zygote namespace that both CE and DE point back to Main.
+     * Does not auto-launch the target app.
+     */
+    suspend fun returnToMain(
+        packageName: String,
+        onStage: (SwitchStage) -> Unit = {}
+    ): EngineResult<AppMetadata> = switchAccount(
+        packageName = packageName,
+        targetSlotId = "main",
+        launchAfter = false,
+        onStage = onStage
+    )
 
     suspend fun createFreshAccount(
         packageName: String,
@@ -768,14 +794,20 @@ class SwitchStateMachine(
         val toExt = paths.bindSlotExt(safePkg, toId)
 
         val currentZygoteCe = fs.statInZygote(liveCe).toInode()
+        val currentZygoteDe = fs.statInZygote(liveDe).toInode()
         val liveCeInode = fs.lstat(liveCe).toInode()
         val targetAlreadyMounted = if (toId == "main") {
-            currentZygoteCe != null && meta.slots.none { slot ->
-                slot.id != "main" && fs.lstat(paths.bindSlotCe(safePkg, slot.id)).toInode() == currentZygoteCe
+            currentZygoteCe != null && currentZygoteDe != null && meta.slots.none { slot ->
+                slot.id != "main" && (
+                    fs.lstat(paths.bindSlotCe(safePkg, slot.id)).toInode() == currentZygoteCe ||
+                        fs.lstat(paths.bindSlotDe(safePkg, slot.id)).toInode() == currentZygoteDe
+                    )
             }
         } else {
             val toCeInode = fs.lstat(toCe).toInode()
-            toCeInode != null && currentZygoteCe == toCeInode
+            val toDeInode = fs.lstat(toDe).toInode()
+            toCeInode != null && toDeInode != null &&
+                currentZygoteCe == toCeInode && currentZygoteDe == toDeInode
         }
         if (fromId == toId && targetAlreadyMounted) {
             onStage(SwitchStage.COMMITTED)
@@ -946,11 +978,12 @@ class SwitchStateMachine(
         onStage(SwitchStage.ACTIVATED)
         if (toId == "main") {
             fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)
-            fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
+            val unDe = fs.unmountNamespaces(liveDe, includeDataAlias = false, includeExtTargets = false)
             val unCe = fs.unmountNamespaces(liveCe, includeDataAlias = true, includeExtTargets = false)
-            if (unCe != FileSystem.ERR_OK) {
+            if (unCe != FileSystem.ERR_OK || unDe != FileSystem.ERR_OK) {
+                val errRc = if (unCe != FileSystem.ERR_OK) unCe else unDe
                 if (wasEnabledBefore) fs.enablePackage(safePkg)
-                return fail(onStage, "Could not unmount account", fs.errnoName(unCe), "Rebooting restores Main safely.", unCe)
+                return fail(onStage, "Could not unmount account", fs.errnoName(errRc), "Rebooting restores Main safely.", errRc)
             }
         } else {
             fs.unmountNamespaces(liveExt, includeDataAlias = false, includeExtTargets = true)

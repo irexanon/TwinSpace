@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -84,6 +86,8 @@ import com.example.ui.components.AccountActionsSheet
 import com.example.ui.components.AppPrivacySheet
 import com.example.ui.components.ConfirmSheet
 import com.example.ui.components.CreateAccountSheet
+import com.example.ui.components.HollowIntroOverlay
+import com.example.ui.components.IntroRule
 import com.example.ui.components.PasswordSheet
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.RemoveAppSheet
@@ -130,25 +134,69 @@ private sealed class SubRoute {
 class MainActivity : FragmentActivity() {
 
     private val viewModel: TwinSpaceViewModel by viewModels()
+    private var isAuthenticatingBiometric = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         viewModel.handleShortcutIntent(intent)
 
+        val animatorScale = runCatching {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        val launcherStart = IntroRule.isLauncherStart(
+            action = intent?.action,
+            hasLauncherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
+            flags = intent?.flags ?: 0
+        )
+        val playIntro = IntroRule.shouldPlay(
+            recreated = savedInstanceState != null,
+            animatorScale = animatorScale,
+            launcherStart = launcherStart
+        )
+        val introDurationMs = IntroRule.durationMs(animatorScale = animatorScale)
+
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            var showIntro by remember { mutableStateOf(playIntro) }
+
+            LaunchedEffect(state.preferences.hideInRecents) {
+                if (state.preferences.hideInRecents) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             TwinSpaceTheme(preferences = state.preferences) {
-                if (state.lockedByBiometric) {
-                    BiometricLockScreen(
-                        onUnlockClick = { promptBiometric { viewModel.unlockBiometric() } }
-                    )
-                    LaunchedEffect(Unit) {
-                        promptBiometric { viewModel.unlockBiometric() }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (state.lockedByBiometric) {
+                        val unavailable = state.authUnavailableReason
+                        BiometricLockScreen(
+                            unavailableReason = unavailable,
+                            canOpenSecuritySettings = unavailable?.contains("set up", ignoreCase = true) == true,
+                            onUnlockClick = { promptBiometric { viewModel.unlockBiometric() } },
+                            onOpenSecuritySettings = {
+                                runCatching {
+                                    startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                                }
+                            }
+                        )
+                        LaunchedEffect(state.lockedByBiometric, unavailable == null, showIntro) {
+                            if (state.lockedByBiometric && unavailable == null && !showIntro) {
+                                promptBiometric { viewModel.unlockBiometric() }
+                            }
+                        }
+                    } else {
+                        TwinSpaceAppRoot(viewModel = viewModel)
                     }
-                } else {
-                    TwinSpaceAppRoot(viewModel = viewModel)
+
+                    if (showIntro) {
+                        HollowIntroOverlay(
+                            durationMs = introDurationMs,
+                            onFinished = { showIntro = false }
+                        )
+                    }
                 }
             }
         }
@@ -160,35 +208,79 @@ class MainActivity : FragmentActivity() {
         viewModel.handleShortcutIntent(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isAuthenticatingBiometric && !isChangingConfigurations) {
+            viewModel.onAppBackgrounded()
+        }
+    }
+
     private fun promptBiometric(onSuccess: () -> Unit) {
         val manager = BiometricManager.from(this)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            onSuccess()
+        val status = manager.canAuthenticate(authenticators)
+        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+            val reason = when (status) {
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                    "No fingerprint or screen lock is set up on this phone. HollowSpace stays locked until you add a screen lock or biometric in Android Settings."
+                BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+                    "This device has no compatible biometric sensor and no usable screen lock. HollowSpace stays locked for your safety."
+                BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                    "Authentication hardware is temporarily unavailable. Wait a moment and tap Retry."
+                BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED ->
+                    "A security update is required before authentication can be used. HollowSpace stays locked."
+                BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED ->
+                    "This device does not support the required lock authentication mode. HollowSpace stays locked."
+                else ->
+                    "Device authentication is currently unavailable. HollowSpace stays locked until it becomes available."
+            }
+            viewModel.onAuthUnavailable(reason)
             return
         }
         val executor = ContextCompat.getMainExecutor(this)
+        isAuthenticatingBiometric = true
         val prompt = BiometricPrompt(
             this,
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    isAuthenticatingBiometric = false
                     onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    isAuthenticatingBiometric = false
+                    if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                        errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_CANCELED
+                    ) {
+                        viewModel.onAuthUnavailable(errString.toString().ifBlank { "Authentication failed. Tap Retry to unlock." })
+                    }
                 }
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock TwinSpace")
+            .setTitle("Unlock HollowSpace")
             .setSubtitle("Confirm your identity to view or switch accounts")
             .setAllowedAuthenticators(authenticators)
             .build()
-        prompt.authenticate(info)
+        runCatching {
+            prompt.authenticate(info)
+        }.onFailure { err ->
+            isAuthenticatingBiometric = false
+            viewModel.onAuthUnavailable(err.message ?: "Could not launch authentication prompt.")
+        }
     }
 }
 
 @Composable
-private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
+private fun BiometricLockScreen(
+    unavailableReason: String?,
+    canOpenSecuritySettings: Boolean,
+    onUnlockClick: () -> Unit,
+    onOpenSecuritySettings: () -> Unit
+) {
     val c = TwinTheme.colors
     val visuals = TwinTheme.visuals
     Box(modifier = Modifier.fillMaxSize()) {
@@ -200,9 +292,9 @@ private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
             Surface(
                 shape = RoundedCornerShape(Radii.xl),
                 color = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
-                border = BorderStroke(1.dp, c.separator.copy(alpha = 0.5f)),
+                border = if (visuals.cardOutlines) BorderStroke(1.dp, c.separator.copy(alpha = 0.5f)) else null,
                 modifier = Modifier
-                    .widthIn(max = 330.dp)
+                    .widthIn(max = 340.dp)
                     .padding(Spacing.lg)
             ) {
                 Column(
@@ -222,15 +314,32 @@ private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
                         Icon(Icons.Rounded.Lock, null, tint = Color.White, modifier = Modifier.size(34.dp))
                     }
                     Spacer(Modifier.height(Spacing.md))
-                    Text("TwinSpace is locked", style = MaterialTheme.typography.headlineSmall, color = c.labelPrimary)
+                    Text("HollowSpace is locked", style = MaterialTheme.typography.headlineSmall, color = c.labelPrimary)
                     Spacer(Modifier.height(Spacing.xs))
                     Text(
-                        "Verify your identity to access your accounts",
+                        text = unavailableReason ?: "Verify your identity to access your accounts",
                         style = MaterialTheme.typography.bodySmall,
-                        color = c.labelSecondary
+                        color = if (unavailableReason != null) c.warning else c.labelSecondary,
+                        modifier = Modifier.testTag("biometric_lock_message")
                     )
                     Spacer(Modifier.height(Spacing.lg))
-                    PrimaryButton(text = "Unlock", onClick = onUnlockClick, testTag = "biometric_unlock_button")
+                    PrimaryButton(
+                        text = if (unavailableReason != null) "Retry" else "Unlock",
+                        onClick = onUnlockClick,
+                        testTag = "biometric_unlock_button"
+                    )
+                    if (canOpenSecuritySettings) {
+                        Spacer(Modifier.height(Spacing.xs))
+                        TextButton(
+                            onClick = onOpenSecuritySettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = Spacing.touchMin)
+                                .testTag("open_security_settings_button")
+                        ) {
+                            Text("Open Security Settings", color = c.accent)
+                        }
+                    }
                 }
             }
         }
@@ -241,6 +350,7 @@ private fun BiometricLockScreen(onUnlockClick: () -> Unit) {
 @Composable
 private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val appIcons by viewModel.appIcons.collectAsStateWithLifecycle()
     val view = LocalView.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
@@ -440,8 +550,9 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         rootServiceError = state.rootServiceError,
                                         recoveryBanner = state.recoveryBanner,
                                         recoveryNeeded = state.recoveryNeeded,
+                                        revertedToMainPackages = state.preferences.revertedToMainPackages,
                                         managedApps = state.managedApps,
-                                        appIcons = state.appIcons,
+                                        appIcons = appIcons,
                                         switchProgress = state.switchProgress,
                                         verifiedPulseKey = state.verifiedPulseKey,
                                         sharedTransitionScope = this@SharedTransitionLayout,
@@ -457,27 +568,27 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                             subRoute = SubRoute.Probe
                                         },
                                         onDismissRecovery = viewModel::dismissRecoveryBanner,
+                                        onDismissRevertedNotice = { viewModel.dismissRevertedToMainNotice() },
                                         onCopyDiagnosticReport = { reportText ->
                                             val cm = view.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("TwinSpace Recovery Report", reportText))
+                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("HollowSpace Recovery Report", reportText))
                                             uiScope.launch { snackbarHostState.showSnackbar("Diagnostic report copied") }
                                         },
                                         onOpenSettings = { subRoute = SubRoute.Settings },
                                         onAddApp = { subRoute = SubRoute.AddApp },
+                                        onQuickAddAccount = { app -> createForApp = app },
                                         onOpenAppDetail = { app -> subRoute = SubRoute.AppDetail(app.packageName) },
                                         onSwitchAccount = { app, slot -> viewModel.switchAccount(app.packageName, slot.id) },
+                                        onReturnToMain = { app -> viewModel.returnToMain(app.packageName) },
                                         onOpenAccountActions = { app, slot -> actionsTarget = app to slot }
                                     )
                                     SubRoute.AddApp -> {
-                                        val selectedMode = SwitchEngineMode.entries
-                                            .firstOrNull { it.name == state.preferences.switchEngineMode }
-                                            ?: SwitchEngineMode.BIND_MOUNT
                                         AddAppScreen(
                                             installedApps = state.installedApps,
-                                            appIcons = state.appIcons,
+                                            appIcons = appIcons,
                                             showSystemApps = state.preferences.showSystemApps,
-                                            canMutate = state.probeGate.canMutateFor(selectedMode),
-                                            probeBlockReason = state.probeGate.blockReasonFor(selectedMode),
+                                            canMutate = state.probeGate.canMutateFor(SwitchEngineMode.BIND_MOUNT),
+                                            probeBlockReason = state.probeGate.blockReasonFor(SwitchEngineMode.BIND_MOUNT),
                                             onBack = { subRoute = SubRoute.None },
                                             onToggleSystemApps = viewModel::setShowSystemApps,
                                             onRequestIcon = viewModel::requestIcon,
@@ -502,12 +613,12 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         trashBytes = state.trashTotalBytes,
                                         onBack = { subRoute = SubRoute.None },
                                         onSelectTheme = viewModel::setThemeMode,
-                                        onSelectSwitchMode = viewModel::setSwitchEngineMode,
                                         onOpenAppearance = {
                                             appearanceReturnToSettings = true
                                             subRoute = SubRoute.Appearance
                                         },
                                         onToggleBiometric = viewModel::setBiometricLock,
+                                        onToggleHideInRecents = viewModel::setHideInRecents,
                                         onToggleAutoLaunch = viewModel::setAutoLaunch,
                                         onToggleIsolateExt = viewModel::setIsolateExternal,
                                         onOpenBackups = { subRoute = SubRoute.Backups },
@@ -537,7 +648,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         } else {
                                             AppDetailScreen(
                                                 app = app,
-                                                icon = state.appIcons[app.packageName],
+                                                icon = appIcons[app.packageName],
                                                 switchProgress = state.switchProgress,
                                                 verifiedPulseKey = state.verifiedPulseKey,
                                                 canMutate = state.probeGate.canMutateFor(app.switchMode),
@@ -552,6 +663,9 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                                     privacyTarget = app
                                                 },
                                                 onRemoveApp = { removeAppTarget = app },
+                                                showRevertedToMainNotice = app.packageName in state.preferences.revertedToMainPackages,
+                                                onDismissRevertedNotice = { viewModel.dismissRevertedToMainNotice(app.packageName) },
+                                                onReturnToMain = { viewModel.returnToMain(app.packageName) },
                                                 probeBlockReason = state.probeGate.blockReasonFor(app.switchMode),
                                                 onOpenProbe = {
                                                     probeReturnRoute = target
@@ -622,7 +736,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                     )
                                     SubRoute.Advanced -> AdvancedScreen(
                                         managedApps = state.managedApps,
-                                        appIcons = state.appIcons,
+                                        appIcons = appIcons,
                                         onBack = { subRoute = SubRoute.Settings },
                                         onStopAllManaged = viewModel::stopAllManagedApps,
                                         onOpenAppControls = { app ->
@@ -855,7 +969,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                             text = "Copy diagnostic report",
                             onClick = {
                                 val cm = view.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("TwinSpace Recovery Report", diag))
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("HollowSpace Recovery Report", diag))
                                 uiScope.launch { snackbarHostState.showSnackbar("Diagnostic report copied") }
                             },
                             testTag = "copy_recovery_report_button"

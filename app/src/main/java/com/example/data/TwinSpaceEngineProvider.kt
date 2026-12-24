@@ -46,17 +46,27 @@ object TwinSpaceEngineProvider {
     private val globalVaultLock = Mutex()
 
     @Volatile
-    var defaultSwitchMode: SwitchEngineMode = SwitchEngineMode.BIND_MOUNT
-
-    @Volatile
     private var cachedBundle: VaultEngineBundle? = null
+    @Volatile
+    private var cachedBinder: android.os.IBinder? = null
 
     suspend fun acquire(context: Context): VaultEngineBundle? {
         val appContext = context.applicationContext
+        val service = RootClient.getService(appContext).getOrNull() ?: return null
+        val binder = service.asBinder()
+        cachedBundle?.let { existing ->
+            if (cachedBinder === binder && binder.isBinderAlive) {
+                return existing
+            }
+        }
         runCatching { appContext.noBackupFilesDir.mkdirs() }
         runCatching { appContext.createDeviceProtectedStorageContext().noBackupFilesDir.mkdirs() }
-        val service = RootClient.getService(appContext).getOrNull() ?: return null
         return initMutex.withLock {
+            cachedBundle?.let { existing ->
+                if (cachedBinder === binder && binder.isBinderAlive) {
+                    return@withLock existing
+                }
+            }
             val fs = RealFileSystem(appContext, service)
             val paths = VaultPaths.DEFAULT
             val gateProvider = { CompatibilityProbe.loadProbeGate(appContext) }
@@ -100,7 +110,7 @@ object TwinSpaceEngineProvider {
                 metadataStore = metadataStore,
                 recoveryEngine = recoveryEngine,
                 probeGateProvider = gateProvider,
-                defaultSwitchModeProvider = { defaultSwitchMode }
+                defaultSwitchModeProvider = { SwitchEngineMode.BIND_MOUNT }
             )
             VaultEngineBundle(
                 fs = fs,
@@ -115,7 +125,10 @@ object TwinSpaceEngineProvider {
                 migrationEngine = migrationEngine,
                 backupEngine = backupEngine,
                 probeGateProvider = gateProvider
-            ).also { cachedBundle = it }
+            ).also {
+                cachedBinder = binder
+                cachedBundle = it
+            }
         }
     }
 
