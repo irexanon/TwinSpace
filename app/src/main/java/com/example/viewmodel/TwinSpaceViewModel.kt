@@ -737,6 +737,33 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun launchManagedApp(packageName: String) {
+        viewModelScope.launch {
+            val app = _uiState.value.managedApps.firstOrNull { it.packageName == packageName }
+            if (app?.isFrozen == true) {
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(UiEvent.Message("${app.label} is frozen. Unfreeze it in Manage first."))
+                return@launch
+            }
+            val launchIntent = runCatching {
+                pm.getLaunchIntentForPackage(packageName)
+            }.getOrNull()
+            if (launchIntent == null) {
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(UiEvent.Message("Could not find a launchable screen for this app."))
+                return@launch
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val started = runCatching { appContext.startActivity(launchIntent) }.isSuccess
+            if (started) {
+                _events.emit(UiEvent.ConfirmHaptic)
+            } else {
+                _events.emit(UiEvent.RejectHaptic)
+                _events.emit(UiEvent.Message("Could not open app."))
+            }
+        }
+    }
+
     fun returnToMain(packageName: String) {
         if (_uiState.value.switchProgress != null) return
         viewModelScope.launch {

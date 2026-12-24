@@ -138,7 +138,6 @@ fun AppearanceScreen(
                     appCount = 3,
                     accountCount = 7,
                     isProtectedReady = true,
-                    onOpenAppearance = {},
                     onOpenSettings = {},
                     applyStatusBarPadding = false,
                     showActions = false

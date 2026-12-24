@@ -3,15 +3,21 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -30,9 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +47,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
@@ -54,10 +63,13 @@ import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ToggleRow
+import com.example.ui.theme.Radii
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.TwinThemePresets
+import com.example.ui.theme.pressScale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     preferences: SpacePreferences,
@@ -133,26 +145,95 @@ fun SettingsScreen(
             Column {
                 SectionHeader(stringResource(R.string.settings_appearance))
                 GroupedCard {
-                    GroupedRow(
-                        title = "Theme, Colors & Backgrounds",
-                        subtitle = "$presetName · $backdropName backdrop",
-                        leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(visuals.headerBrush),
-                                contentAlignment = Alignment.Center
+                    val cardInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(Spacing.sm)
+                            .pressScale(cardInteraction, targetScale = 0.98f)
+                            .clip(RoundedCornerShape(Radii.md))
+                            .background(visuals.headerBrush)
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Radii.md))
+                            .clickable(
+                                interactionSource = cardInteraction,
+                                indication = androidx.compose.material3.ripple(color = Color.White),
+                                role = Role.Button,
+                                onClick = onOpenAppearance
+                            )
+                            .heightIn(min = 84.dp)
+                            .padding(Spacing.md)
+                            .testTag("settings_appearance_row")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Palette, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Palette,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(Spacing.sm))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_appearance),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Theme, colors, AMOLED black & backdrops",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.84f)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
-                        },
-                        showChevron = true,
-                        onClick = onOpenAppearance,
-                        testTag = "settings_appearance_row"
-                    )
-                    HairlineDivider(startIndent = Spacing.md)
-                    Box(modifier = Modifier.padding(Spacing.sm)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AppearanceMetaChip(text = presetName)
+                                AppearanceMetaChip(text = "$backdropName backdrop")
+                                if (preferences.pureBlack) {
+                                    AppearanceMetaChip(text = "AMOLED Black")
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.padding(
+                            start = Spacing.sm,
+                            end = Spacing.sm,
+                            bottom = Spacing.sm
+                        )
+                    ) {
                         ConnectedButtonGroup(
                             options = AppThemeMode.entries,
                             selected = currentTheme,
@@ -291,6 +372,21 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(Spacing.sm))
         }
+    }
+}
+
+@Composable
+private fun AppearanceMetaChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(Radii.pill),
+        color = Color.White.copy(alpha = 0.16f)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 

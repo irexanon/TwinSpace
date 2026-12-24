@@ -17,9 +17,21 @@
     <string name="onboard_probe_body">Before changing any app data, HollowSpace tests empty dummy folders to make sure safe folder moves survive a reboot.</string>
     <string name="onboard_probe_btn">Run compatibility check</string>
     <string name="onboard_limits_title">Good to know</string>
-    <string name="onboard_limits_btn">Continue</string>
-    <string name="onboard_done_title">Add your first app</string>
-    <string name="onboard_done_body">Your current login stays untouched and becomes Main. No files are moved when you add an app.</string>
+    <string name="onboard_limits_subtitle">What carries risk and how to use HollowSpace safely</string>
+    <string name="onboard_section_risks">Watch out · Risks</string>
+    <string name="onboard_section_do">What to do · How it works</string>
+    <string name="onboard_risk_ban_title">Anti-cheat &amp; banking apps</string>
+    <string name="onboard_risk_ban_body">Apps with strict integrity or anti-cheat checks may log you out or ban accounts. Avoid them if unsure.</string>
+    <string name="onboard_risk_device_title">Same device &amp; system accounts</string>
+    <string name="onboard_risk_device_body">Android ID, hardware IDs, and system Google accounts stay shared across all profiles.</string>
+    <string name="onboard_risk_keystore_title">Hardware-bound logins</string>
+    <string name="onboard_risk_keystore_body">Apps using Android Keystore keys may ask you to sign in again after switching.</string>
+    <string name="onboard_do_main_title">Your current login stays untouched</string>
+    <string name="onboard_do_main_body">Adding an app keeps your existing login as Main without moving any files.</string>
+    <string name="onboard_do_active_title">One active account &amp; safe reboot</string>
+    <string name="onboard_do_active_body">Parked accounts pause (no background alerts). After a reboot, apps safely return to Main.</string>
+    <string name="onboard_do_keep_title">Keep HollowSpace installed</string>
+    <string name="onboard_do_keep_body">Extra accounts live in /data/local/.twinspace_vault. Export encrypted backups for anything important.</string>
     <string name="onboard_done_btn">Get started</string>
     <string name="onboard_skip_for_now">Skip for now</string>
 
@@ -46,11 +58,16 @@
     <string name="accounts_empty_body">Add an app to keep separate accounts ready on this device.</string>
     <string name="accounts_empty_cta">Add an app</string>
     <string name="accounts_add_slot">Add account</string>
+    <string name="accounts_add_short">Add</string>
+    <string name="accounts_open">Open</string>
+    <string name="accounts_search_hint">Search your apps or accounts</string>
+    <string name="accounts_search_empty">No matching apps</string>
     <string name="accounts_active">Active</string>
     <string name="accounts_switch_open">Switch and open</string>
     <string name="accounts_switching">Switching…</string>
     <string name="action_return_to_main">Return to Main</string>
     <string name="accounts_returning_to_main">Returning to Main…</string>
+    <string name="cd_manage_app">Manage app</string>
 
     <!-- Actions -->
     <string name="action_rename">Rename</string>

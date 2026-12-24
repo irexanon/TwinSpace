@@ -359,7 +359,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
     val reduced = rememberReducedMotion()
 
     var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
-    var appearanceReturnToSettings by remember { mutableStateOf(false) }
     var probeReturnRoute by remember { mutableStateOf<SubRoute>(SubRoute.Diagnostics) }
     var showProbeDuringOnboarding by remember { mutableStateOf(false) }
 
@@ -559,10 +558,6 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         animatedContentScope = this@AnimatedContent,
                                         onRequestRoot = viewModel::requestRootAccess,
                                         onRetryBootstrap = viewModel::bootstrap,
-                                        onOpenAppearance = {
-                                            appearanceReturnToSettings = false
-                                            subRoute = SubRoute.Appearance
-                                        },
                                         onOpenProbe = {
                                             probeReturnRoute = SubRoute.None
                                             subRoute = SubRoute.Probe
@@ -577,6 +572,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         onOpenSettings = { subRoute = SubRoute.Settings },
                                         onAddApp = { subRoute = SubRoute.AddApp },
                                         onQuickAddAccount = { app -> createForApp = app },
+                                        onLaunchApp = { app -> viewModel.launchManagedApp(app.packageName) },
                                         onOpenAppDetail = { app -> subRoute = SubRoute.AppDetail(app.packageName) },
                                         onSwitchAccount = { app, slot -> viewModel.switchAccount(app.packageName, slot.id) },
                                         onReturnToMain = { app -> viewModel.returnToMain(app.packageName) },
@@ -613,10 +609,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                         trashBytes = state.trashTotalBytes,
                                         onBack = { subRoute = SubRoute.None },
                                         onSelectTheme = viewModel::setThemeMode,
-                                        onOpenAppearance = {
-                                            appearanceReturnToSettings = true
-                                            subRoute = SubRoute.Appearance
-                                        },
+                                        onOpenAppearance = { subRoute = SubRoute.Appearance },
                                         onToggleBiometric = viewModel::setBiometricLock,
                                         onToggleHideInRecents = viewModel::setHideInRecents,
                                         onToggleAutoLaunch = viewModel::setAutoLaunch,
@@ -629,9 +622,7 @@ private fun TwinSpaceAppRoot(viewModel: TwinSpaceViewModel) {
                                     )
                                     SubRoute.Appearance -> AppearanceScreen(
                                         preferences = state.preferences,
-                                        onBack = {
-                                            subRoute = if (appearanceReturnToSettings) SubRoute.Settings else SubRoute.None
-                                        },
+                                        onBack = { subRoute = SubRoute.Settings },
                                         onSelectThemeMode = viewModel::setThemeMode,
                                         onSelectPreset = viewModel::setThemePreset,
                                         onSelectBackdrop = viewModel::setBackdropStyle,
