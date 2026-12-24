@@ -125,12 +125,15 @@ fun HollowIntroOverlay(
 
     LaunchedEffect(durationMs) {
         if (durationMs > 0) {
-            val start = withFrameNanos { it }
-            while (progress < 1f) {
-                val now = withFrameNanos { it }
-                progress = ((now - start) / 1_000_000f / durationMs).coerceIn(0f, 1f)
+            kotlinx.coroutines.withTimeoutOrNull(durationMs.toLong() + 400L) {
+                val start = withFrameNanos { it }
+                while (progress < 1f) {
+                    val now = withFrameNanos { it }
+                    progress = ((now - start) / 1_000_000f / durationMs).coerceIn(0f, 1f)
+                }
             }
         }
+        progress = 1f
         end()
     }
 

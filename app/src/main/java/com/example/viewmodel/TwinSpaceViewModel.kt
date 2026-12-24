@@ -153,8 +153,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val taskCancelFlag = AtomicBoolean(false)
 
     init {
-        viewModelScope.launch {
-            prefsRepo.applyInitialAmoledDetectionIfNeeded()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prefsRepo.applyInitialAmoledDetectionIfNeeded() }
         }
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
@@ -236,7 +236,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
                     if (bundle != null) {
                         _uiState.update { it.copy(rootServiceError = null) }
-                        val rec = bundle.switchMachine.recover()
+                        val rec = withContext(Dispatchers.IO) { bundle.switchMachine.recover() }
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
@@ -277,7 +277,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 try {
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
                     if (bundle != null) {
-                        val rec = bundle.switchMachine.recover()
+                        val rec = withContext(Dispatchers.IO) { bundle.switchMachine.recover() }
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
@@ -645,10 +645,12 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 onDone?.invoke(false)
                 return@launch
             }
-            val res = bundle.switchMachine.enrollApp(
-                packageName = packageName,
-                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault
-            )
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.enrollApp(
+                    packageName = packageName,
+                    includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault
+                )
+            }
             handleEngineResult(res, successMsg = "Added app. Current login saved as Main.") {
                 refreshAllInternal(bundle, refreshSizesInBackground = true)
                 loadInstalledAppsInternal()
@@ -666,7 +668,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.createFreshAccount(packageName, name, colorKey, includeExternal)
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.createFreshAccount(packageName, name, colorKey, includeExternal)
+            }
             handleEngineResult(res, successMsg = "Created fresh account") {
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
             }
@@ -676,7 +680,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateAccountAppearance(packageName: String, slotId: String, name: String, colorKey: String) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.updateAccountAppearance(packageName, slotId, name, colorKey)
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.updateAccountAppearance(packageName, slotId, name, colorKey)
+            }
             handleEngineResult(res, successMsg = "Account updated") {
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
             }
@@ -691,16 +697,18 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, SwitchStage.PREFLIGHT))
             }
-            val res = bundle.switchMachine.switchAccount(
-                packageName = packageName,
-                targetSlotId = targetSlotId,
-                launchAfter = launch,
-                onStage = { stage ->
-                    _uiState.update {
-                        it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, stage))
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.switchAccount(
+                    packageName = packageName,
+                    targetSlotId = targetSlotId,
+                    launchAfter = launch,
+                    onStage = { stage ->
+                        _uiState.update {
+                            it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, stage))
+                        }
                     }
-                }
-            )
+                )
+            }
             _uiState.update { it.copy(switchProgress = null) }
             when (res) {
                 is EngineResult.Ok -> {
@@ -736,14 +744,16 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(switchProgress = SwitchProgressUi(packageName, "main", SwitchStage.PREFLIGHT))
             }
-            val res = bundle.switchMachine.returnToMain(
-                packageName = packageName,
-                onStage = { stage ->
-                    _uiState.update {
-                        it.copy(switchProgress = SwitchProgressUi(packageName, "main", stage))
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.returnToMain(
+                    packageName = packageName,
+                    onStage = { stage ->
+                        _uiState.update {
+                            it.copy(switchProgress = SwitchProgressUi(packageName, "main", stage))
+                        }
                     }
-                }
-            )
+                )
+            }
             _uiState.update { it.copy(switchProgress = null) }
             when (res) {
                 is EngineResult.Ok -> {
@@ -801,15 +811,17 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(activeTaskProgress = VaultProgress("Preparing copy…"), isTaskCancellable = true)
             }
             try {
-                val res = bundle.duplicateEngine.duplicateAccount(
-                    packageName = packageName,
-                    sourceSlotId = sourceSlotId,
-                    newName = newName,
-                    colorKey = colorKey,
-                    includeExternal = includeExternal,
-                    isCancelled = { taskCancelFlag.get() },
-                    onProgress = { p -> _uiState.update { it.copy(activeTaskProgress = p) } }
-                )
+                val res = withContext(Dispatchers.IO) {
+                    bundle.duplicateEngine.duplicateAccount(
+                        packageName = packageName,
+                        sourceSlotId = sourceSlotId,
+                        newName = newName,
+                        colorKey = colorKey,
+                        includeExternal = includeExternal,
+                        isCancelled = { taskCancelFlag.get() },
+                        onProgress = { p -> _uiState.update { it.copy(activeTaskProgress = p) } }
+                    )
+                }
                 handleEngineResult(res, successMsg = "Account duplicated") {
                     refreshAllInternal(bundle, refreshSizesInBackground = true)
                 }
@@ -828,7 +840,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun resetAccount(packageName: String, slotId: String) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.resetAccount(packageName, slotId)
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.resetAccount(packageName, slotId)
+            }
             when (res) {
                 is EngineResult.Ok -> {
                     _events.emit(UiEvent.ConfirmHaptic)
@@ -853,7 +867,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteParkedAccount(packageName: String, slotId: String) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.deleteParkedAccount(packageName, slotId)
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.deleteParkedAccount(packageName, slotId)
+            }
             when (res) {
                 is EngineResult.Ok -> {
                     _events.emit(UiEvent.ConfirmHaptic)
@@ -873,7 +889,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun removeAppKeepAccount(packageName: String, keepSlotId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.removeAppKeepAccount(packageName, keepSlotId)
+            val res = withContext(Dispatchers.IO) {
+                bundle.switchMachine.removeAppKeepAccount(packageName, keepSlotId)
+            }
             handleEngineResult(res, successMsg = "Removed from HollowSpace. Chosen account stayed live.") {
                 prefsRepo.clearRevertedToMainPackage(packageName)
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
@@ -1008,7 +1026,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext)
             if (bundle != null) {
-                val guard = bundle.globalLock.withLock { bundle.recoveryEngine.ensureSafeToProceed() }
+                val guard = withContext(Dispatchers.IO) {
+                    bundle.globalLock.withLock { bundle.recoveryEngine.ensureSafeToProceed() }
+                }
                 if (guard is EngineResult.Err) {
                     recordRecoveryErrorIfNeeded(guard)
                     _events.emit(UiEvent.RejectHaptic)
@@ -1062,12 +1082,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 _events.emit(UiEvent.Error(AppErrorUi("Root helper unavailable", "Could not connect to root service.", "Check root access.")))
                 return@launch
             }
-            val res = bundle.globalLock.withLock {
-                val guard = bundle.recoveryEngine.ensureSafeToProceed()
-                if (guard is EngineResult.Err) return@withLock guard
-                val r = AdvancedAppTools.clearCacheOnly(packageName)
-                if (r.isSuccess) EngineResult.Ok(Unit)
-                else EngineResult.Err("Could not clear cache", r.exceptionOrNull()?.message.orEmpty(), "Try again.")
+            val res = withContext(Dispatchers.IO) {
+                bundle.globalLock.withLock {
+                    val guard = bundle.recoveryEngine.ensureSafeToProceed()
+                    if (guard is EngineResult.Err) return@withLock guard
+                    val r = AdvancedAppTools.clearCacheOnly(packageName)
+                    if (r.isSuccess) EngineResult.Ok(Unit)
+                    else EngineResult.Err("Could not clear cache", r.exceptionOrNull()?.message.orEmpty(), "Try again.")
+                }
             }
             handleEngineResult(res, successMsg = "Cache cleared") {}
         }
@@ -1111,7 +1133,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun runManualRecovery() {
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
-            val res = bundle.switchMachine.recover()
+            val res = withContext(Dispatchers.IO) { bundle.switchMachine.recover() }
             if (res is EngineResult.Ok) {
                 updateRecoveryState(res.value)
                 if (res.value.recoveryNeeded) {
@@ -1169,7 +1191,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearLogs() { AdvancedAppTools.clearLogs() }
 
     private suspend fun reconcileAndTrackReverted(bundle: VaultEngineBundle) {
-        val reconciled = bundle.switchMachine.reconcileBindMounts()
+        val reconciled = withContext(Dispatchers.IO) { bundle.switchMachine.reconcileBindMounts() }
         if (reconciled is EngineResult.Ok && reconciled.value.isNotEmpty()) {
             prefsRepo.addRevertedToMainPackages(reconciled.value)
         }
