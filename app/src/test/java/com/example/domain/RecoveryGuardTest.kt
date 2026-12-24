@@ -23,7 +23,10 @@ class RecoveryGuardTest {
         rebootVerified = true,
         ceRebootOk = true,
         deRebootOk = true,
-        extRebootOk = true
+        extRebootOk = true,
+        bindMountPassed = true,
+        bindMountExtPassed = true,
+        bindRebootOk = true
     )
 
     private data class Env(
@@ -277,6 +280,16 @@ class RecoveryGuardTest {
             resetCallCounters(env.fs)
             val res = env.machine.switchAccount(pkg, "alt", launchAfter = false)
             assertRecoveryNeededAbort(env, expectedBytes, beforeSnap, res, "switchAccount", allowForceStopFromRecoveryAttempt)
+        }
+
+        // 4b. returnToMain
+        run {
+            val env = createEnv()
+            val expectedBytes = setup(env)
+            val beforeSnap = snapshotFs(env.fs)
+            resetCallCounters(env.fs)
+            val res = env.machine.returnToMain(pkg)
+            assertRecoveryNeededAbort(env, expectedBytes, beforeSnap, res, "returnToMain", allowForceStopFromRecoveryAttempt)
         }
 
         // 5. resetAccount
@@ -537,6 +550,7 @@ class RecoveryGuardTest {
             "createFreshAccount" to machine.createFreshAccount(pkg, "X", "blue", false),
             "updateAccountAppearance" to machine.updateAccountAppearance(pkg, "alt", "New", "teal"),
             "switchAccount" to machine.switchAccount(pkg, "alt", false),
+            "returnToMain" to machine.returnToMain(pkg),
             "resetAccount" to machine.resetAccount(pkg, "alt"),
             "deleteParkedAccount" to machine.deleteParkedAccount(pkg, "alt"),
             "removeAppKeepAccount" to machine.removeAppKeepAccount(pkg, "main"),

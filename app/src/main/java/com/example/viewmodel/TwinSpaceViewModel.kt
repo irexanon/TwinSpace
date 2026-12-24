@@ -17,9 +17,11 @@ import com.example.data.SpacePreferencesRepository
 import com.example.data.TwinSpaceEngineProvider
 import com.example.data.VaultEngineBundle
 import com.example.domain.AccountSlot
+import com.example.domain.AppLockGuard
 import com.example.domain.EngineResult
 import com.example.domain.InstalledAppSummary
 import com.example.domain.ManagedAppRecord
+import com.example.domain.PendingShortcut
 import com.example.domain.ProbeGateState
 import com.example.domain.SwitchEngineMode
 import com.example.domain.SwitchStage
@@ -43,9 +45,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class SwitchProgressUi(
@@ -100,7 +105,6 @@ data class TwinSpaceUiState(
     val managedApps: List<ManagedAppRecord> = emptyList(),
     val installedApps: List<InstalledAppSummary> = emptyList(),
     val isLoadingInstalledApps: Boolean = true,
-    val appIcons: Map<String, Bitmap> = emptyMap(),
     val sizeCache: Map<String, Long> = emptyMap(),
     val trashItems: List<TrashItem> = emptyList(),
     val trashTotalBytes: Long = 0L,
@@ -113,6 +117,7 @@ data class TwinSpaceUiState(
     val preferences: SpacePreferences = SpacePreferences(),
     val diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
     val lockedByBiometric: Boolean = false,
+    val authUnavailableReason: String? = null,
     val pendingError: AppErrorUi? = null
 )
 
@@ -122,7 +127,15 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val pm: PackageManager = appContext.packageManager
     private val prefsRepo = SpacePreferencesRepository(appContext)
     private val sizeCacheStore = SizeCacheStore(appContext)
-    private val iconCache = LruCache<String, Bitmap>(120)
+    private val iconCache = LruCache<String, Bitmap>(160)
+    private val pendingIconUpdates = ConcurrentHashMap<String, Bitmap>()
+    private val inFlightIconKeys: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val iconFlushScheduled = AtomicBoolean(false)
+    private val installedAppsLoading = AtomicBoolean(false)
+    private val lockGuard = AppLockGuard()
+
+    private val _appIcons = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val appIcons: StateFlow<Map<String, Bitmap>> = _appIcons.asStateFlow()
 
     private val _uiState = MutableStateFlow(
         TwinSpaceUiState(
@@ -141,18 +154,22 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
+            prefsRepo.applyInitialAmoledDetectionIfNeeded()
+        }
+        viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
-                TwinSpaceEngineProvider.defaultSwitchMode =
-                    SwitchEngineMode.entries.firstOrNull { it.name == prefs.switchEngineMode }
-                        ?: SwitchEngineMode.BIND_MOUNT
+                val allowedShortcut = synchronized(lockGuard) {
+                    lockGuard.onPreferencesLoaded(prefs.biometricLockEnabled)
+                }
                 _uiState.update { state ->
-                    val shouldLock = !state.preferencesLoaded && prefs.biometricLockEnabled
                     state.copy(
                         preferences = prefs,
                         preferencesLoaded = true,
-                        lockedByBiometric = if (shouldLock) true else state.lockedByBiometric
+                        lockedByBiometric = lockGuard.isLocked,
+                        authUnavailableReason = lockGuard.authUnavailableReason
                     )
                 }
+                allowedShortcut?.let { runShortcut(it) }
             }
         }
         viewModelScope.launch {
@@ -164,7 +181,40 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun unlockBiometric() {
-        _uiState.update { it.copy(lockedByBiometric = false) }
+        val allowedShortcut = synchronized(lockGuard) {
+            lockGuard.onUnlocked()
+        }
+        _uiState.update {
+            it.copy(
+                lockedByBiometric = false,
+                authUnavailableReason = null
+            )
+        }
+        allowedShortcut?.let { runShortcut(it) }
+    }
+
+    fun onAuthUnavailable(reason: String) {
+        synchronized(lockGuard) {
+            lockGuard.onAuthUnavailable(reason)
+        }
+        _uiState.update {
+            it.copy(
+                lockedByBiometric = lockGuard.isLocked,
+                authUnavailableReason = lockGuard.authUnavailableReason
+            )
+        }
+    }
+
+    fun onAppBackgrounded() {
+        synchronized(lockGuard) {
+            lockGuard.onBackgrounded()
+        }
+        _uiState.update {
+            it.copy(
+                lockedByBiometric = lockGuard.isLocked,
+                authUnavailableReason = lockGuard.authUnavailableReason
+            )
+        }
     }
 
     fun bootstrap() {
@@ -190,7 +240,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
-                        bundle.switchMachine.reconcileBindMounts()
+                        reconcileAndTrackReverted(bundle)
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     } else {
                         _uiState.update {
@@ -198,7 +248,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                 }
-                loadInstalledAppsInternal()
+                // Warm installed app list in the background so Home renders immediately without waiting.
+                viewModelScope.launch(Dispatchers.IO) { loadInstalledAppsInternal() }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -230,7 +281,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                         if (rec is EngineResult.Ok) {
                             updateRecoveryState(rec.value)
                         }
-                        bundle.switchMachine.reconcileBindMounts()
+                        reconcileAndTrackReverted(bundle)
                         refreshAllInternal(bundle, refreshSizesInBackground = true)
                     }
                 } catch (ce: CancellationException) {
@@ -245,7 +296,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                     UiEvent.Error(
                         AppErrorUi(
                             title = "Root access denied",
-                            detail = res.exceptionOrNull()?.message ?: "Allow TwinSpace in your root manager.",
+                            detail = res.exceptionOrNull()?.message ?: "Allow HollowSpace in your root manager.",
                             nextStep = "Open Magisk, KernelSU, or APatch and grant root access."
                         )
                     )
@@ -268,14 +319,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 val bundle = TwinSpaceEngineProvider.acquire(appContext)
                 if (bundle != null) {
                     _uiState.update { it.copy(rootServiceError = null) }
-                    bundle.switchMachine.reconcileBindMounts()
+                    reconcileAndTrackReverted(bundle)
                     refreshAllInternal(bundle, refreshSizesInBackground = true)
                 } else if (_uiState.value.rootGranted) {
                     _uiState.update {
                         it.copy(rootServiceError = "Root helper did not connect. Tap Retry to reload your apps.")
                     }
                 }
-                loadInstalledAppsInternal()
+                viewModelScope.launch(Dispatchers.IO) { loadInstalledAppsInternal() }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -291,9 +342,10 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         refreshSizesInBackground: Boolean
     ) = withContext(Dispatchers.IO) {
         val pkgs = bundle.metadataStore.listManagedPackages()
-        val disabled = AdvancedAppTools.queryDisabledPackages()
-        val running = AdvancedAppTools.queryRunningPackages()
-        val blockedUids = AdvancedAppTools.queryBlockedUids()
+        val pkgStates = AdvancedAppTools.queryPackageStates()
+        val disabled = pkgStates.disabled
+        val running = pkgStates.running
+        val blockedUids = pkgStates.blockedUids
         val cachedSizes = _uiState.value.sizeCache
 
         val records = pkgs.mapNotNull { pkg ->
@@ -329,10 +381,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         val trashItems = bundle.trashManager.listItems()
         val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
 
-        // Ensure icons for managed apps are cached.
-        val iconUpdates = mutableMapOf<String, Bitmap>()
+        // Ensure icons for managed apps are cached and published via the dedicated icon flow.
         records.forEach { app ->
-            loadIconBitmap(app.packageName)?.let { iconUpdates[app.packageName] = it }
+            loadIconBitmap(app.packageName)?.let { bmp -> enqueueIconPublish(app.packageName, bmp) }
         }
 
         _uiState.update { state ->
@@ -340,7 +391,6 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 managedApps = records,
                 trashItems = trashItems,
                 trashTotalBytes = trashBytes,
-                appIcons = state.appIcons + iconUpdates,
                 probeGate = CompatibilityProbe.loadProbeGate(appContext)
             )
         }
@@ -392,38 +442,80 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun loadInstalledAppsInternal() = withContext(Dispatchers.IO) {
-        val showSys = _uiState.value.preferences.showSystemApps
-        val managedCounts = _uiState.value.managedApps.associate { it.packageName to it.slots.size }
-        val flags = PackageManager.GET_META_DATA
-        val list = runCatching { pm.getInstalledApplications(flags) }.getOrDefault(emptyList())
-            .filter { info ->
-                if (info.packageName == appContext.packageName) return@filter false
-                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                if (!showSys && isSys) return@filter false
-                pm.getLaunchIntentForPackage(info.packageName) != null || info.packageName in managedCounts
-            }
-            .map { info ->
-                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
-                val ver = runCatching { pm.getPackageInfo(info.packageName, 0).versionName.orEmpty() }.getOrDefault("")
-                InstalledAppSummary(
-                    packageName = info.packageName,
-                    label = label,
-                    versionName = ver,
-                    isSystem = isSys,
-                    managedAccountCount = managedCounts[info.packageName] ?: 0
-                )
-            }
-            .sortedBy { it.label.lowercase() }
+        if (!installedAppsLoading.compareAndSet(false, true)) return@withContext
+        try {
+            val showSys = _uiState.value.preferences.showSystemApps
+            val managedCounts = _uiState.value.managedApps.associate { it.packageName to it.slots.size }
+            // Single IPC call for all launchable packages instead of calling getLaunchIntentForPackage() per app.
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val launchablePkgs = runCatching {
+                pm.queryIntentActivities(launcherIntent, 0)
+                    .mapNotNullTo(HashSet()) { it.activityInfo?.packageName }
+            }.getOrDefault(emptySet())
 
-        _uiState.update { it.copy(installedApps = list, isLoadingInstalledApps = false) }
+            val list = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+                .filter { info ->
+                    if (info.packageName == appContext.packageName) return@filter false
+                    val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    if (!showSys && isSys) return@filter false
+                    info.packageName in launchablePkgs || info.packageName in managedCounts
+                }
+                .map { info ->
+                    val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
+                    InstalledAppSummary(
+                        packageName = info.packageName,
+                        label = label,
+                        versionName = "",
+                        isSystem = isSys,
+                        managedAccountCount = managedCounts[info.packageName] ?: 0
+                    )
+                }
+                .sortedBy { it.label.lowercase() }
+
+            _uiState.update { it.copy(installedApps = list, isLoadingInstalledApps = false) }
+        } finally {
+            installedAppsLoading.set(false)
+        }
     }
 
     fun requestIcon(packageName: String) {
-        if (iconCache.get(packageName) != null) return
+        val cached = iconCache.get(packageName)
+        if (cached != null) {
+            if (packageName !in _appIcons.value) {
+                enqueueIconPublish(packageName, cached)
+            }
+            return
+        }
+        if (!inFlightIconKeys.add(packageName)) return
         viewModelScope.launch(Dispatchers.IO) {
-            val bmp = loadIconBitmap(packageName) ?: return@launch
-            _uiState.update { it.copy(appIcons = it.appIcons + (packageName to bmp)) }
+            try {
+                val bmp = loadIconBitmap(packageName) ?: return@launch
+                enqueueIconPublish(packageName, bmp)
+            } finally {
+                inFlightIconKeys.remove(packageName)
+            }
+        }
+    }
+
+    private fun enqueueIconPublish(packageName: String, bmp: Bitmap) {
+        pendingIconUpdates[packageName] = bmp
+        if (iconFlushScheduled.compareAndSet(false, true)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                delay(45L)
+                iconFlushScheduled.set(false)
+                if (pendingIconUpdates.isEmpty()) return@launch
+                val batch = HashMap<String, Bitmap>(pendingIconUpdates.size)
+                val it = pendingIconUpdates.entries.iterator()
+                while (it.hasNext()) {
+                    val entry = it.next()
+                    batch[entry.key] = entry.value
+                    it.remove()
+                }
+                if (batch.isNotEmpty()) {
+                    _appIcons.update { current -> current + batch }
+                }
+            }
         }
     }
 
@@ -553,13 +645,9 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 onDone?.invoke(false)
                 return@launch
             }
-            val selectedMode = SwitchEngineMode.entries
-                .firstOrNull { it.name == _uiState.value.preferences.switchEngineMode }
-                ?: SwitchEngineMode.BIND_MOUNT
             val res = bundle.switchMachine.enrollApp(
                 packageName = packageName,
-                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault,
-                switchMode = selectedMode
+                includeExternalDefault = _uiState.value.preferences.isolateExternalByDefault
             )
             handleEngineResult(res, successMsg = "Added app. Current login saved as Main.") {
                 refreshAllInternal(bundle, refreshSizesInBackground = true)
@@ -617,6 +705,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             when (res) {
                 is EngineResult.Ok -> {
                     prefsRepo.setLastSwitchDurationMs(res.durationMs)
+                    prefsRepo.clearRevertedToMainPackage(packageName)
                     AdvancedAppTools.record("Switch account", true, "duration=${res.durationMs}ms")
                     val pulseKey = "$packageName::$targetSlotId"
                     _uiState.update { it.copy(verifiedPulseKey = pulseKey) }
@@ -640,12 +729,62 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun returnToMain(packageName: String) {
+        if (_uiState.value.switchProgress != null) return
+        viewModelScope.launch {
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            _uiState.update {
+                it.copy(switchProgress = SwitchProgressUi(packageName, "main", SwitchStage.PREFLIGHT))
+            }
+            val res = bundle.switchMachine.returnToMain(
+                packageName = packageName,
+                onStage = { stage ->
+                    _uiState.update {
+                        it.copy(switchProgress = SwitchProgressUi(packageName, "main", stage))
+                    }
+                }
+            )
+            _uiState.update { it.copy(switchProgress = null) }
+            when (res) {
+                is EngineResult.Ok -> {
+                    prefsRepo.setLastSwitchDurationMs(res.durationMs)
+                    prefsRepo.clearRevertedToMainPackage(packageName)
+                    AdvancedAppTools.record("Return to Main", true, "duration=${res.durationMs}ms")
+                    val pulseKey = "$packageName::main"
+                    _uiState.update { it.copy(verifiedPulseKey = pulseKey) }
+                    _events.emit(UiEvent.ConfirmHaptic)
+                    _events.emit(UiEvent.Message("Returned to Main"))
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(450L)
+                        _uiState.update { state ->
+                            if (state.verifiedPulseKey == pulseKey) state.copy(verifiedPulseKey = null) else state
+                        }
+                    }
+                    refreshAllInternal(bundle, refreshSizesInBackground = false)
+                }
+                is EngineResult.Err -> {
+                    AdvancedAppTools.record("Return to Main", false, "errno=${res.errno}")
+                    recordRecoveryErrorIfNeeded(res)
+                    _events.emit(UiEvent.RejectHaptic)
+                    _events.emit(UiEvent.Error(AppErrorUi(res.title, res.detail, res.nextStep, res.diagnosticReport)))
+                }
+            }
+        }
+    }
+
     fun handleShortcutIntent(intent: Intent?) {
         val pkg = intent?.getStringExtra(com.example.data.ShortcutHelper.EXTRA_SWITCH_PACKAGE) ?: return
         val slotId = intent.getStringExtra(com.example.data.ShortcutHelper.EXTRA_SWITCH_SLOT) ?: return
-        if (Validators.isValidPackageName(pkg) && Validators.isValidSlotId(slotId)) {
-            switchAccount(pkg, slotId, launchOverride = true)
+        val allowed = synchronized(lockGuard) {
+            lockGuard.onShortcutIntent(pkg, slotId)
         }
+        if (allowed != null) {
+            runShortcut(allowed)
+        }
+    }
+
+    private fun runShortcut(req: PendingShortcut) {
+        switchAccount(req.packageName, req.slotId, launchOverride = true)
     }
 
     fun duplicateAccount(
@@ -735,7 +874,8 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
             val res = bundle.switchMachine.removeAppKeepAccount(packageName, keepSlotId)
-            handleEngineResult(res, successMsg = "Removed from TwinSpace. Chosen account stayed live.") {
+            handleEngineResult(res, successMsg = "Removed from HollowSpace. Chosen account stayed live.") {
+                prefsRepo.clearRevertedToMainPackage(packageName)
                 refreshAllInternal(bundle, refreshSizesInBackground = false)
                 loadInstalledAppsInternal()
                 onDone()
@@ -1005,6 +1145,7 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun setCardOutlines(enabled: Boolean) { viewModelScope.launch { prefsRepo.setCardOutlines(enabled) } }
     fun setFloatingHeader(enabled: Boolean) { viewModelScope.launch { prefsRepo.setFloatingHeader(enabled) } }
     fun setBiometricLock(enabled: Boolean) { viewModelScope.launch { prefsRepo.setBiometricLockEnabled(enabled) } }
+    fun setHideInRecents(enabled: Boolean) { viewModelScope.launch { prefsRepo.setHideInRecents(enabled) } }
     fun setAutoLaunch(enabled: Boolean) { viewModelScope.launch { prefsRepo.setAutoLaunchOnSwitch(enabled) } }
     fun setIsolateExternal(enabled: Boolean) { viewModelScope.launch { prefsRepo.setIsolateExternalByDefault(enabled) } }
     fun setShowSystemApps(enabled: Boolean) {
@@ -1013,11 +1154,26 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             loadInstalledAppsInternal()
         }
     }
-    fun setSwitchEngineMode(mode: SwitchEngineMode) { viewModelScope.launch { prefsRepo.setSwitchEngineMode(mode) } }
+    fun dismissRevertedToMainNotice(packageName: String? = null) {
+        viewModelScope.launch {
+            if (packageName == null) {
+                prefsRepo.clearAllRevertedToMainPackages()
+            } else {
+                prefsRepo.clearRevertedToMainPackage(packageName)
+            }
+        }
+    }
     fun completeOnboarding() { viewModelScope.launch { prefsRepo.setOnboardingCompleted(true) } }
     fun dismissRecoveryBanner() { _uiState.update { it.copy(recoveryBanner = null) } }
     fun dismissError() { _uiState.update { it.copy(pendingError = null) } }
     fun clearLogs() { AdvancedAppTools.clearLogs() }
+
+    private suspend fun reconcileAndTrackReverted(bundle: VaultEngineBundle) {
+        val reconciled = bundle.switchMachine.reconcileBindMounts()
+        if (reconciled is EngineResult.Ok && reconciled.value.isNotEmpty()) {
+            prefsRepo.addRevertedToMainPackages(reconciled.value)
+        }
+    }
 
     private fun updateRecoveryState(report: com.example.domain.RecoveryEngine.RecoveryReport) {
         if (report.recoveryNeeded) {

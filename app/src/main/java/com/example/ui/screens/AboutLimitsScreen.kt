@@ -58,7 +58,7 @@ fun AboutLimitsScreen(onBack: () -> Unit) {
 
         item {
             Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
-                SectionHeader("How TwinSpace works")
+                SectionHeader("How HollowSpace works")
                 GroupedCard {
                     GroupedRow(
                         title = "One install, original signature",
@@ -67,8 +67,8 @@ fun AboutLimitsScreen(onBack: () -> Unit) {
                     )
                     HairlineDivider()
                     GroupedRow(
-                        title = "Verified folder moves",
-                        subtitle = "TwinSpace moves folders by rename with a recovery journal and stops if a previous move needs attention.",
+                        title = "Verified isolation & journal",
+                        subtitle = "HollowSpace mounts isolated account folders with a recovery journal and always stops if a previous step needs attention.",
                         maxSubtitleLines = 8
                     )
                 }
@@ -111,7 +111,7 @@ fun AboutLimitsScreen(onBack: () -> Unit) {
                     )
                     HairlineDivider()
                     GroupedRow(
-                        title = "Keep TwinSpace installed",
+                        title = "Keep HollowSpace installed",
                         subtitle = stringResource(R.string.limit_keep_twinspace),
                         maxSubtitleLines = 8
                     )
@@ -125,7 +125,7 @@ fun AboutLimitsScreen(onBack: () -> Unit) {
                 GroupedCard {
                     GroupedRow(
                         title = "Local-only app",
-                        subtitle = "TwinSpace makes no network requests, collects no analytics, and disables Android cloud backup.",
+                        subtitle = "HollowSpace makes no network requests, collects no analytics, and disables Android cloud backup.",
                         maxSubtitleLines = 6
                     )
                     HairlineDivider()

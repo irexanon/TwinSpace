@@ -922,7 +922,7 @@ object CompatibilityProbe {
                     bindMountPassed = if (bindPathMatches) obj.optBoolean("bindMountPassed", false) else false,
                     bindMountExtPassed = if (bindPathMatches) obj.optBoolean("bindMountExtPassed", false) else false,
                     bindRebootOk = if (bindPathMatches) obj.optBoolean("bindRebootOk", false) else false,
-                    failureSummary = "Vault storage moved inside TwinSpace's private folder so Android won't wipe it on reboot — run the check and reboot verify once."
+                    failureSummary = "Vault storage moved inside HollowSpace's private folder so Android won't wipe it on reboot — run the check and reboot verify once."
                 )
             }
             ProbeGateState(
@@ -1275,7 +1275,7 @@ object CompatibilityProbe {
 
     fun formatReport(report: CompatibilityProbeReport): String = buildString {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
-        appendLine("=== TwinSpace Milestone 2 Compatibility Probe ===")
+        appendLine("=== HollowSpace Compatibility Probe ===")
         appendLine("Timestamp: ${fmt.format(Date(report.timestampMs))}")
         appendLine("Overall: ${if (report.allPairsPassed) "PASS" else "FAIL — DO NOT ENABLE SWITCHING"}")
         appendLine("Safety: Dummy folders only. Real app data and /data/adb/twinspace were NOT touched.")

@@ -152,6 +152,50 @@ object AdvancedAppTools {
             }
         }
 
+    data class PackageStates(
+        val disabled: Set<String> = emptySet(),
+        val running: Set<String> = emptySet(),
+        val blockedUids: Set<Int> = emptySet()
+    )
+
+    suspend fun queryPackageStates(): PackageStates = withContext(Dispatchers.IO) {
+        val res = Shell.cmd(
+            "echo __HS_DIS__",
+            "pm list packages -d --user 0 2>/dev/null",
+            "echo __HS_RUN__",
+            "ps -A -o ARGS= 2>/dev/null",
+            "echo __HS_IPT__",
+            "iptables -w -S OUTPUT 2>/dev/null; ip6tables -w -S OUTPUT 2>/dev/null"
+        ).exec()
+        val disabled = mutableSetOf<String>()
+        val running = mutableSetOf<String>()
+        val blocked = mutableSetOf<Int>()
+        var section = 0
+        for (line in res.out) {
+            when (line.trim()) {
+                "__HS_DIS__" -> section = 1
+                "__HS_RUN__" -> section = 2
+                "__HS_IPT__" -> section = 3
+                else -> when (section) {
+                    1 -> {
+                        val pkg = line.removePrefix("package:").trim()
+                        if (pkg.isNotBlank()) disabled += pkg
+                    }
+                    2 -> {
+                        val proc = line.trim().substringBefore(':').substringBefore(' ')
+                        if (Validators.isValidPackageName(proc)) running += proc
+                    }
+                    3 -> {
+                        if (line.contains("REJECT") || line.contains("DROP")) {
+                            IPTABLES_UID_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { blocked += it }
+                        }
+                    }
+                }
+            }
+        }
+        PackageStates(disabled = disabled, running = running, blockedUids = blocked)
+    }
+
     suspend fun queryDisabledPackages(): Set<String> = withContext(Dispatchers.IO) {
         Shell.cmd("pm list packages -d --user 0 2>/dev/null").exec().out
             .mapNotNull { line -> line.removePrefix("package:").trim().takeIf { it.isNotBlank() } }

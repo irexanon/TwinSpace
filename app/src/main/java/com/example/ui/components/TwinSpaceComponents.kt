@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -83,13 +84,13 @@ import com.example.ui.theme.pressScale
 import com.example.ui.theme.rememberReducedMotion
 
 /**
- * Clean header banner with account summary, device check status, and quick-action icons.
+ * Compact hero header banner modeled after TwinnDroid's HomeHeader.
  */
 @Composable
 fun TwinHeroHeader(
     appCount: Int,
     accountCount: Int,
-    isProtectedReady: Boolean,
+    isProtectedReady: Boolean = true,
     onOpenAppearance: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -126,127 +127,88 @@ fun TwinHeroHeader(
                 } else Modifier
             )
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (!visuals.floatingHeader && applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .padding(
-                    start = Spacing.lg,
+                    start = Spacing.md,
                     end = Spacing.sm,
-                    top = Spacing.md,
-                    bottom = if (visuals.floatingHeader) Spacing.md else Spacing.lg
-                )
+                    top = 12.dp,
+                    bottom = if (visuals.floatingHeader) 12.dp else 20.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Layers,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground_art),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            )
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val summaryText = if (appCount == 0) {
+                    "One account active at a time"
+                } else {
+                    "$appCount app${if (appCount == 1) "" else "s"} · $accountCount account${if (accountCount == 1) "" else "s"}"
                 }
-
-                Spacer(Modifier.width(Spacing.sm))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val summaryText = if (appCount == 0) {
-                        "One account per app runs at a time"
-                    } else {
-                        "$appCount app${if (appCount == 1) "" else "s"} · $accountCount account${if (accountCount == 1) "" else "s"}"
-                    }
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.88f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (showActions) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    ) {
-                        IconButton(
-                            onClick = onOpenAppearance,
-                            modifier = Modifier.testTag("home_appearance_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = stringResource(R.string.settings_appearance),
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(Spacing.xxs))
-
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    ) {
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("home_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = stringResource(R.string.nav_settings),
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.84f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            Spacer(Modifier.height(Spacing.sm))
-
-            Surface(
-                shape = RoundedCornerShape(Radii.pill),
-                color = Color.Black.copy(alpha = 0.28f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (showActions) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = if (isProtectedReady) DarkSuccess else DarkWarning,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isProtectedReady) "Device check passed" else "Device check required",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
+                    IconButton(
+                        onClick = onOpenAppearance,
+                        modifier = Modifier.testTag("home_appearance_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = stringResource(R.string.settings_appearance),
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                ) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("home_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.nav_settings),
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
             }
         }

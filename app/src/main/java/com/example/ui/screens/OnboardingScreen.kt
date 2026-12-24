@@ -275,7 +275,7 @@ fun OnboardingScreen(
                                     )
                                     HairlineDivider()
                                     GroupedRow(
-                                        title = "Keep TwinSpace installed",
+                                        title = "Keep HollowSpace installed",
                                         subtitle = stringResource(R.string.limit_keep_twinspace),
                                         maxSubtitleLines = 8
                                     )

@@ -81,7 +81,7 @@ fun ProbeScreen(
             ?.let(CompatibilityProbe::formatReport)
             ?: rebootVerifyReport?.let { rv ->
                 buildString {
-                    appendLine("=== TwinSpace Reboot Persistence Check ===")
+                    appendLine("=== HollowSpace Reboot Persistence Check ===")
                     appendLine("Prepared Boot ID: ${rv.preparedBootId}")
                     appendLine("Current  Boot ID: ${rv.currentBootId}")
                     appendLine("Device rebooted:  ${rv.didReboot}")
@@ -118,7 +118,7 @@ fun ProbeScreen(
                     TextButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("TwinSpace Probe Report", copyableText))
+                            cm.setPrimaryClip(ClipData.newPlainText("HollowSpace Probe Report", copyableText))
                             onCopiedReport()
                         },
                         modifier = Modifier
@@ -134,21 +134,17 @@ fun ProbeScreen(
         }
 
         item {
-            val readySummary = buildList {
-                if (probeGate.canUseBindMount) add("Safe Bind-Mount")
-                if (probeGate.canMutateRename) add("Stealth Rename")
-            }.joinToString(" + ")
             StatusBanner(
-                title = if (probeGate.canMutateAccounts) "Device check passed" else stringResource(R.string.probe_safety_title),
-                body = if (probeGate.canMutateAccounts) {
-                    val extNote = if (probeGate.canIsolateExternal) {
+                title = if (probeGate.canUseBindMount) "Device check passed" else stringResource(R.string.probe_safety_title),
+                body = if (probeGate.canUseBindMount) {
+                    val extNote = if (probeGate.canIsolateExternalBindMount) {
                         "External folder isolation is also ready."
                     } else {
                         "External isolation is disabled because the external check did not pass."
                     }
-                    "Ready modes: $readySummary. $extNote"
+                    "Bind-mount switching is ready. $extNote"
                 } else stringResource(R.string.probe_safety_body),
-                tone = if (probeGate.canMutateAccounts) BannerTone.SUCCESS else BannerTone.INFO,
+                tone = if (probeGate.canUseBindMount) BannerTone.SUCCESS else BannerTone.INFO,
                 modifier = Modifier.padding(horizontal = Spacing.md)
             )
         }
