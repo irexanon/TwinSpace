@@ -5,35 +5,24 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.domain.ManagedAppRecord
 import com.example.ui.components.AppIconView
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
@@ -56,18 +45,13 @@ fun AdvancedScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("advanced_back")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                }
-                Spacer(Modifier.width(Spacing.xxs))
-                Text("Advanced", style = MaterialTheme.typography.titleLarge, color = c.labelPrimary)
-            }
+            HollowTopBar(
+                title = "Advanced",
+                subtitle = "Per-app firewall, notifications & freeze",
+                onBack = onBack,
+                backTestTag = "advanced_back",
+                modifier = Modifier.padding(horizontal = Spacing.md)
+            )
         }
 
         item {

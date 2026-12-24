@@ -29,12 +29,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -56,9 +61,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -132,8 +139,8 @@ fun TwinHeroHeader(
                 .padding(
                     start = Spacing.md,
                     end = Spacing.sm,
-                    top = 12.dp,
-                    bottom = if (visuals.floatingHeader) 12.dp else 20.dp
+                    top = 10.dp,
+                    bottom = if (visuals.floatingHeader) 12.dp else 16.dp
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -142,8 +149,8 @@ fun TwinHeroHeader(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(13.dp))
             )
 
             Spacer(Modifier.width(12.dp))
@@ -152,10 +159,12 @@ fun TwinHeroHeader(
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(Modifier.height(1.dp))
                 val summaryText = if (appCount == 0) {
                     "One account active at a time"
                 } else {
@@ -164,7 +173,7 @@ fun TwinHeroHeader(
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.84f),
+                    color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -174,7 +183,7 @@ fun TwinHeroHeader(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
+                        .background(Color.White.copy(alpha = 0.12f))
                 ) {
                     IconButton(
                         onClick = onOpenSettings,
@@ -504,22 +513,39 @@ fun StatusBanner(
         BannerTone.DANGER -> Triple(c.dangerContainer, c.danger, Icons.Rounded.ErrorOutline)
     }
 
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(Radii.lg)
+    val clickMod = if (onAction != null) {
+        Modifier
+            .pressScale(interaction, targetScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.Button,
+                onClick = onAction
+            )
+    } else Modifier
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-        shape = RoundedCornerShape(Radii.lg),
-        color = bg.copy(alpha = if (visuals.glassCards) 0.88f else 1f),
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
+        shape = shape,
+        color = bg.copy(alpha = if (visuals.glassCards) 0.86f else 1f),
+        border = BorderStroke(1.dp, fg.copy(alpha = if (c.isDark) 0.24f else 0.28f))
     ) {
         Row(
-            modifier = Modifier.padding(Spacing.md),
-            verticalAlignment = Alignment.Top
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .then(clickMod)
+                .padding(horizontal = Spacing.sm, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(fg.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -527,36 +553,46 @@ fun StatusBanner(
                     imageVector = icon,
                     contentDescription = null,
                     tint = fg,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(Spacing.sm))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = c.labelPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.labelSecondary
-                )
-                if (actionLabel != null && onAction != null) {
-                    Spacer(Modifier.height(Spacing.xs))
-                    FilledTonalButton(
-                        onClick = onAction,
-                        shape = RoundedCornerShape(Radii.pill),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = fg.copy(alpha = 0.18f),
-                            contentColor = fg
-                        ),
-                        modifier = Modifier.heightIn(min = Spacing.touchMin)
-                    ) {
-                        Text(actionLabel, fontWeight = FontWeight.Bold)
-                    }
+                if (body.isNotBlank()) {
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.labelSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.width(Spacing.xs))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radii.pill))
+                        .background(fg.copy(alpha = if (c.isDark) 0.20f else 0.15f))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -766,3 +802,154 @@ fun SkeletonRow(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * Unified top navigation bar for all sub-screens.
+ * Circular 48dp back target, crisp bold title, optional subtitle, and optional trailing actions.
+ */
+@Composable
+fun HollowTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    backTestTag: String? = null,
+    applyStatusBarPadding: Boolean = false,
+    trailing: (@Composable RowScope.() -> Unit)? = null
+) {
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = c.surface.copy(alpha = if (visuals.glassCards) 0.80f else 0.92f),
+            border = BorderStroke(1.dp, c.separator.copy(alpha = if (visuals.cardOutlines) 0.45f else 0.30f))
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = if (backTestTag != null) Modifier.testTag(backTestTag) else Modifier
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.cd_back),
+                    tint = c.accent,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = c.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(Spacing.xs))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+                content = trailing
+            )
+        }
+    }
+}
+
+/**
+ * Shared iOS-inspired pill search bar used on Home and Add App screens.
+ */
+@Composable
+fun PillSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    inputTestTag: String? = null,
+    clearTestTag: String? = null
+) {
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = Spacing.touchMin),
+        shape = RoundedCornerShape(Radii.pill),
+        color = c.surface.copy(alpha = if (visuals.glassCards) 0.84f else 1f),
+        border = if (visuals.cardOutlines) BorderStroke(1.dp, c.separator.copy(alpha = 0.48f)) else null
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.md, end = Spacing.xxs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = c.labelTertiary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(Spacing.xs))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.labelTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.labelPrimary),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (inputTestTag != null) Modifier.testTag(inputTestTag) else Modifier)
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = if (clearTestTag != null) Modifier.testTag(clearTestTag) else Modifier
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.cd_clear_search),
+                        tint = c.labelSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

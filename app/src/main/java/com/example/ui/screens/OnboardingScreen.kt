@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Layers
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,7 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,10 +86,14 @@ fun OnboardingScreen(
     onOpenProbe: () -> Unit,
     onFinish: (goToAddApp: Boolean) -> Unit
 ) {
-    var step by remember { mutableIntStateOf(0) }
+    var step by rememberSaveable { mutableIntStateOf(0) }
     val c = TwinTheme.colors
     val visuals = TwinTheme.visuals
     val reduced = rememberReducedMotion()
+
+    BackHandler(enabled = step > 0) {
+        step -= 1
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedBackdrop(style = visuals.backdropStyle)
@@ -104,25 +111,53 @@ fun OnboardingScreen(
                     .padding(horizontal = Spacing.md, vertical = Spacing.lg),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Spring-animated expressive 3-step pill indicators
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
+                // Top step indicator bar with optional Back button on Steps 2 & 3
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = Spacing.touchMin),
+                    contentAlignment = Alignment.Center
                 ) {
-                    repeat(3) { i ->
-                        val width by animateDpAsState(
-                            targetValue = if (i == step) 32.dp else 8.dp,
-                            animationSpec = if (reduced) tween(0) else Motion.expressiveDp,
-                            label = "onboard_dot_$i"
-                        )
+                    if (step > 0) {
                         Box(
                             modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .height(8.dp)
-                                .width(width)
+                                .align(Alignment.CenterStart)
                                 .clip(CircleShape)
-                                .background(if (i <= step) c.accent else c.separator.copy(alpha = 0.55f))
-                        )
+                                .background(c.surface.copy(alpha = if (visuals.glassCards) 0.78f else 0.92f))
+                        ) {
+                            IconButton(
+                                onClick = { step -= 1 },
+                                modifier = Modifier.testTag("onboard_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = c.labelPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(3) { i ->
+                            val width by animateDpAsState(
+                                targetValue = if (i == step) 32.dp else 8.dp,
+                                animationSpec = if (reduced) tween(0) else Motion.expressiveDp,
+                                label = "onboard_dot_$i"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .height(8.dp)
+                                    .width(width)
+                                    .clip(CircleShape)
+                                    .background(if (i <= step) c.accent else c.separator.copy(alpha = 0.55f))
+                            )
+                        }
                     }
                 }
 
@@ -132,8 +167,9 @@ fun OnboardingScreen(
                         if (reduced) {
                             fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                         } else {
-                            (fadeIn(tween(Motion.FADE_MED_MS)) + slideInHorizontally { it / 8 }) togetherWith
-                                (fadeOut(tween(Motion.FADE_SHORT_MS)) + slideOutHorizontally { -it / 8 })
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (fadeIn(tween(Motion.FADE_MED_MS)) + slideInHorizontally { dir * (it / 8) }) togetherWith
+                                (fadeOut(tween(Motion.FADE_SHORT_MS)) + slideOutHorizontally { -dir * (it / 8) })
                         }
                     },
                     modifier = Modifier
@@ -221,16 +257,18 @@ fun OnboardingScreen(
                                 onClick = { if (probeGate.canMutateAccounts) step = 2 else onOpenProbe() },
                                 testTag = "onboard_probe_button"
                             )
-                            TextButton(
-                                onClick = { step = 2 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = Spacing.touchMin)
-                            ) {
-                                Text(
-                                    if (probeGate.canMutateAccounts) "Next" else stringResource(R.string.onboard_skip_for_now),
-                                    color = c.labelSecondary
-                                )
+                            if (!probeGate.canMutateAccounts) {
+                                TextButton(
+                                    onClick = { step = 2 },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = Spacing.touchMin)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.onboard_skip_for_now),
+                                        color = c.labelSecondary
+                                    )
+                                }
                             }
                         }
 

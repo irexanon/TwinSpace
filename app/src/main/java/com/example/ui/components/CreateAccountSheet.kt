@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -41,6 +43,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountColor
 import com.example.ui.theme.Spacing
@@ -57,11 +61,25 @@ fun CreateAccountSheet(
     title: String = "New account",
     subtitle: String = "Starts clean for $appLabel. Switch to it anytime to sign in.",
     submitLabel: String = "Create account",
-    initialName: String = ""
+    initialName: String = "",
+    existingColorKeys: Set<String> = emptySet()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(initialName) { mutableStateOf(initialName) }
-    var selectedColor by remember { mutableStateOf(AccountColor.BLUE.key) }
+    val defaultColorKey = remember(existingColorKeys) {
+        val preferredOrder = listOf(
+            AccountColor.GREEN,
+            AccountColor.PURPLE,
+            AccountColor.ORANGE,
+            AccountColor.TEAL,
+            AccountColor.PINK,
+            AccountColor.INDIGO,
+            AccountColor.RED,
+            AccountColor.BLUE
+        )
+        (preferredOrder.firstOrNull { it.key !in existingColorKeys } ?: AccountColor.GREEN).key
+    }
+    var selectedColor by remember(defaultColorKey) { mutableStateOf(defaultColorKey) }
     var includeExt by remember { mutableStateOf(defaultIncludeExternal && externalIsolationAvailable) }
 
     ModalBottomSheet(
@@ -95,6 +113,15 @@ fun CreateAccountSheet(
                 label = { Text("Account name") },
                 placeholder = { Text("e.g. Work, Personal, Alt") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        onCreate(name.trim().ifEmpty { "Account" }, selectedColor, includeExt && externalIsolationAvailable)
+                    }
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("create_account_name_input")

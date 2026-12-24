@@ -4,21 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -40,6 +33,7 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.StatusBanner
 import com.example.ui.theme.Spacing
 import com.example.ui.theme.TwinTheme
@@ -68,36 +62,26 @@ fun TrashScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("trash_back")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                }
-                Spacer(Modifier.width(Spacing.xxs))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Trash", style = MaterialTheme.typography.titleLarge, color = c.labelPrimary)
-                    Text(
-                        if (items.isEmpty()) "7-day retention" else "${items.size} items · ${SizeCacheStore.formatBytes(totalBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.labelSecondary
-                    )
-                }
-                if (items.isNotEmpty()) {
-                    TextButton(
-                        onClick = { confirmEmpty = true },
-                        enabled = canMutate,
-                        modifier = Modifier
-                            .heightIn(min = Spacing.touchMin)
-                            .testTag("trash_empty_button")
-                    ) {
-                        Text("Empty", color = if (canMutate) c.danger else c.labelTertiary)
+            HollowTopBar(
+                title = "Trash",
+                subtitle = if (items.isEmpty()) "7-day retention" else "${items.size} items · ${SizeCacheStore.formatBytes(totalBytes)}",
+                onBack = onBack,
+                backTestTag = "trash_back",
+                modifier = Modifier.padding(horizontal = Spacing.md),
+                trailing = if (items.isNotEmpty()) {
+                    {
+                        TextButton(
+                            onClick = { confirmEmpty = true },
+                            enabled = canMutate,
+                            modifier = Modifier
+                                .heightIn(min = Spacing.touchMin)
+                                .testTag("trash_empty_button")
+                        ) {
+                            Text("Empty", color = if (canMutate) c.danger else c.labelTertiary)
+                        }
                     }
-                }
-            }
+                } else null
+            )
         }
 
         if (!canMutate && !probeBlockReason.isNullOrBlank()) {
@@ -127,13 +111,16 @@ fun TrashScreen(
                     GroupedCard {
                         items.forEachIndexed { idx, item ->
                             if (idx > 0) HairlineDivider()
-                            val daysLeft = TimeUnit.MILLISECONDS.toDays(
-                                (item.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-                            ).coerceAtLeast(1L)
+                            val daysLeft = remember(item.expiresAtMs) {
+                                TimeUnit.MILLISECONDS.toDays(
+                                    (item.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                                ).coerceAtLeast(1L)
+                            }
                             val canUndo = item.origin == TrashOrigin.DELETED_ACCOUNT && item.slotId.isNotBlank()
                             GroupedRow(
                                 title = item.displayName,
                                 subtitle = "${item.origin.label} · ${item.packageName} · ${SizeCacheStore.formatBytes(item.sizeBytes)} · ${daysLeft}d left",
+                                onClick = if (!canMutate) onOpenProbe else null,
                                 trailing = {
                                     if (canUndo) {
                                         IconButton(

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,22 +19,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +55,7 @@ import com.example.ui.components.BannerTone
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBanner
@@ -98,39 +103,30 @@ fun ProbeScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.xxs, vertical = Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                }
-                Spacer(Modifier.width(Spacing.xxs))
-                Text(
-                    stringResource(R.string.probe_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = c.labelPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!copyableText.isNullOrBlank()) {
-                    TextButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("HollowSpace Probe Report", copyableText))
-                            onCopiedReport()
-                        },
-                        modifier = Modifier
-                            .heightIn(min = Spacing.touchMin)
-                            .testTag("probe_copy_report")
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copy", color = c.accent)
+            HollowTopBar(
+                title = stringResource(R.string.probe_title),
+                onBack = onBack,
+                backTestTag = "probe_back",
+                modifier = Modifier.padding(horizontal = Spacing.md),
+                trailing = if (!copyableText.isNullOrBlank()) {
+                    {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("HollowSpace Probe Report", copyableText))
+                                onCopiedReport()
+                            },
+                            modifier = Modifier
+                                .heightIn(min = Spacing.touchMin)
+                                .testTag("probe_copy_report")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy", color = c.accent)
+                        }
                     }
-                }
-            }
+                } else null
+            )
         }
 
         item {
@@ -259,53 +255,104 @@ fun ProbeScreen(
 
         if (report != null) {
             item {
+                val hasFailure = remember(report) { report.pairs.any { it.overallStatus != ProbeStatus.PASS } }
+                var showTechnicalDetails by remember(report) { mutableStateOf(hasFailure) }
+
                 Column(modifier = Modifier.padding(horizontal = Spacing.md)) {
                     SectionHeader("Results")
                     GroupedCard {
                         report.pairs.forEachIndexed { idx, pair ->
                             if (idx > 0) HairlineDivider()
-                            Column(modifier = Modifier.padding(Spacing.md)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = pair.key.uppercase(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = c.labelPrimary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = pair.overallStatus.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (pair.overallStatus == ProbeStatus.PASS) c.success else c.danger
-                                    )
-                                }
-                                Text(
-                                    text = if (pair.key == "bind") {
-                                        "mountZygote=${pair.plainRenameOk} · unmountZygote=${pair.noReplaceOk} · extBind=${pair.exchangeOk}"
-                                    } else {
-                                        "sameDev=${pair.sameDevice} · plain=${pair.plainRenameOk} · noReplace=${pair.noReplaceOk} · exchange=${pair.exchangeOk}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
-                                    color = c.labelSecondary
-                                )
-                                if (!pair.failureReason.isNullOrBlank()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = pair.failureReason,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.danger
-                                    )
-                                }
-                                pair.steps.forEach { step ->
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "[${step.status}] ${step.title} · ${step.errnoName} (${step.errno})",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
-                                        color = when (step.status) {
+                            val friendlyTitle = when (pair.key) {
+                                "bind" -> "Bind-Mount Isolation"
+                                "ce" -> "Private App Storage (CE)"
+                                "de" -> "Device-Protected Storage (DE)"
+                                "ext" -> "External Files (Android/data)"
+                                else -> pair.key.uppercase()
+                            }
+                            val friendlySummary = when {
+                                pair.overallStatus == ProbeStatus.PASS -> "Passed all safety checks"
+                                !pair.failureReason.isNullOrBlank() -> pair.failureReason
+                                else -> "Did not pass (${pair.overallStatus.name.lowercase()})"
+                            }
+                            GroupedRow(
+                                title = friendlyTitle,
+                                subtitle = friendlySummary,
+                                trailing = {
+                                    Icon(
+                                        imageVector = if (pair.overallStatus == ProbeStatus.PASS) {
+                                            Icons.Rounded.CheckCircle
+                                        } else {
+                                            Icons.Rounded.ErrorOutline
+                                        },
+                                        contentDescription = pair.overallStatus.name,
+                                        tint = when (pair.overallStatus) {
                                             ProbeStatus.PASS -> c.success
-                                            ProbeStatus.STOPPED, ProbeStatus.SKIPPED -> c.warning
+                                            ProbeStatus.SKIPPED, ProbeStatus.STOPPED -> c.warning
                                             ProbeStatus.FAIL -> c.danger
-                                        }
+                                        },
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                }
+                            )
+                        }
+
+                        HairlineDivider()
+                        GroupedRow(
+                            title = "Technical details",
+                            subtitle = if (showTechnicalDetails) "Hide native syscall trace" else "View native syscall & errno trace",
+                            trailing = {
+                                Icon(
+                                    imageVector = if (showTechnicalDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = c.labelSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = { showTechnicalDetails = !showTechnicalDetails },
+                            testTag = "probe_toggle_technical_details"
+                        )
+
+                        AnimatedVisibility(visible = showTechnicalDetails) {
+                            Column {
+                                report.pairs.forEach { pair ->
+                                    HairlineDivider()
+                                    Column(modifier = Modifier.padding(Spacing.md)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = pair.key.uppercase(),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = c.labelPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = pair.overallStatus.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (pair.overallStatus == ProbeStatus.PASS) c.success else c.danger
+                                            )
+                                        }
+                                        Text(
+                                            text = if (pair.key == "bind") {
+                                                "mountZygote=${pair.plainRenameOk} · unmountZygote=${pair.noReplaceOk} · extBind=${pair.exchangeOk}"
+                                            } else {
+                                                "sameDev=${pair.sameDevice} · plain=${pair.plainRenameOk} · noReplace=${pair.noReplaceOk} · exchange=${pair.exchangeOk}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
+                                            color = c.labelSecondary
+                                        )
+                                        pair.steps.forEach { step ->
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "[${step.status}] ${step.title} · ${step.errnoName} (${step.errno})",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = TwinMonoFamily),
+                                                color = when (step.status) {
+                                                    ProbeStatus.PASS -> c.success
+                                                    ProbeStatus.STOPPED, ProbeStatus.SKIPPED -> c.warning
+                                                    ProbeStatus.FAIL -> c.danger
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

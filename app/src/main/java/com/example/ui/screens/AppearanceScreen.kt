@@ -22,16 +22,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,20 +41,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.BackdropStyle
 import com.example.data.SpacePreferences
 import com.example.ui.components.ConnectedButtonGroup
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.HairlineDivider
+import com.example.ui.components.HollowTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ToggleRow
 import com.example.ui.components.TwinHeroHeader
@@ -94,9 +90,7 @@ fun AppearanceScreen(
     val reduced = rememberReducedMotion()
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Spacing.md,
             end = Spacing.md,
@@ -106,25 +100,12 @@ fun AppearanceScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item(key = "topbar") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = c.surface,
-                    border = BorderStroke(1.dp, c.separator.copy(alpha = 0.5f))
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("appearance_back")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back), tint = c.accent)
-                    }
-                }
-                Spacer(Modifier.width(Spacing.sm))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Appearance", style = MaterialTheme.typography.headlineSmall, color = c.labelPrimary)
-                    Text("Theme mode, accent color, and optional backdrop", style = MaterialTheme.typography.bodySmall, color = c.labelSecondary)
-                }
-            }
+            HollowTopBar(
+                title = "Appearance",
+                subtitle = "Theme mode, accent color, and backdrop",
+                onBack = onBack,
+                backTestTag = "appearance_back"
+            )
         }
 
         // Non-interactive preview of the Home header (no dead action buttons)
@@ -197,11 +178,11 @@ fun AppearanceScreen(
 
         item(key = "backdrop") {
             Column {
-                SectionHeader("Animated backdrop (optional)")
+                SectionHeader("Animated backdrop")
                 GroupedCard {
                     Column(modifier = Modifier.padding(Spacing.sm)) {
                         Text(
-                            text = "Off by default. Pauses automatically when system reduced motion is enabled.",
+                            text = "Space is on by default. Pauses automatically when system reduced motion is enabled.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.labelSecondary,
                             modifier = Modifier.padding(horizontal = Spacing.xxs, vertical = Spacing.xxs)
