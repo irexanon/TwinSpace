@@ -30,11 +30,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,13 +53,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.ProbeGateState
-import com.example.ui.components.GroupedCard
-import com.example.ui.components.GroupedRow
 import com.example.ui.components.HairlineDivider
 import com.example.ui.components.PrimaryButton
 import com.example.ui.theme.AnimatedBackdrop
@@ -67,11 +70,10 @@ import com.example.ui.theme.TwinTheme
 import com.example.ui.theme.rememberReducedMotion
 
 /**
- * Guided 4-step expressive onboarding over the live animated backdrop:
+ * Guided 3-step onboarding over the live animated backdrop:
  * 1. Root access
  * 2. Compatibility check
- * 3. Honest limits in plain words
- * 4. Add first app
+ * 3. Good to know (clear risks & safety checklist) with Get started action
  */
 @Composable
 fun OnboardingScreen(
@@ -102,12 +104,12 @@ fun OnboardingScreen(
                     .padding(horizontal = Spacing.md, vertical = Spacing.lg),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Spring-animated expressive step pill indicators
+                // Spring-animated expressive 3-step pill indicators
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    repeat(4) { i ->
+                    repeat(3) { i ->
                         val width by animateDpAsState(
                             targetValue = if (i == step) 32.dp else 8.dp,
                             animationSpec = if (reduced) tween(0) else Motion.expressiveDp,
@@ -139,164 +141,57 @@ fun OnboardingScreen(
                         .verticalScroll(rememberScrollState()),
                     label = "onboarding_step"
                 ) { current ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = Spacing.xl),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        val icon: ImageVector = when (current) {
-                            0 -> Icons.Rounded.Security
-                            1 -> Icons.Rounded.VerifiedUser
-                            2 -> Icons.Rounded.Info
-                            else -> Icons.Rounded.Apps
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(visuals.headerBrush)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(28.dp)),
-                            contentAlignment = Alignment.Center
+                    when (current) {
+                        0 -> OnboardingHeroStep(
+                            icon = Icons.Rounded.Security,
+                            title = stringResource(R.string.onboard_root_title),
+                            body = stringResource(R.string.onboard_root_body)
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(42.dp)
-                            )
-                        }
-                        Spacer(Modifier.height(Spacing.lg))
-
-                        when (current) {
-                            0 -> {
-                                Text(
-                                    text = stringResource(R.string.onboard_root_title),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = c.labelPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(Spacing.xs))
-                                Text(
-                                    text = stringResource(R.string.onboard_root_body),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = c.labelSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                                if (rootGranted) {
-                                    Spacer(Modifier.height(Spacing.md))
-                                    Surface(
-                                        shape = RoundedCornerShape(Radii.pill),
-                                        color = c.successContainer,
-                                        border = BorderStroke(1.dp, c.success.copy(alpha = 0.35f))
+                            if (rootGranted) {
+                                Spacer(Modifier.height(Spacing.md))
+                                Surface(
+                                    shape = RoundedCornerShape(Radii.pill),
+                                    color = c.successContainer,
+                                    border = BorderStroke(1.dp, c.success.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Rounded.CheckCircle, null, tint = c.success, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(Spacing.xs))
-                                            Text("Root access granted", color = c.success, style = MaterialTheme.typography.labelLarge)
-                                        }
+                                        Icon(Icons.Rounded.CheckCircle, null, tint = c.success, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(Spacing.xs))
+                                        Text("Root access granted", color = c.success, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
-                            1 -> {
-                                Text(
-                                    text = stringResource(R.string.onboard_probe_title),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = c.labelPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(Spacing.xs))
-                                Text(
-                                    text = stringResource(R.string.onboard_probe_body),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = c.labelSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(Spacing.md))
-                                val statusText = when {
-                                    probeGate.canMutateAccounts -> "Compatibility check passed"
-                                    probeGate.cePassed && probeGate.dePassed -> "Reboot persistence check still required"
-                                    else -> "Not run yet — switching stays safely locked until it passes"
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(Radii.pill),
-                                    color = if (probeGate.canMutateAccounts) c.successContainer else c.warningContainer
-                                ) {
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (probeGate.canMutateAccounts) c.success else c.warning,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                    )
-                                }
+                        }
+
+                        1 -> OnboardingHeroStep(
+                            icon = Icons.Rounded.VerifiedUser,
+                            title = stringResource(R.string.onboard_probe_title),
+                            body = stringResource(R.string.onboard_probe_body)
+                        ) {
+                            Spacer(Modifier.height(Spacing.md))
+                            val statusText = when {
+                                probeGate.canMutateAccounts -> "Compatibility check passed"
+                                probeGate.cePassed && probeGate.dePassed -> "Reboot persistence check still required"
+                                else -> "Not run yet — switching stays safely locked until it passes"
                             }
-                            2 -> {
+                            Surface(
+                                shape = RoundedCornerShape(Radii.pill),
+                                color = if (probeGate.canMutateAccounts) c.successContainer else c.warningContainer
+                            ) {
                                 Text(
-                                    text = stringResource(R.string.onboard_limits_title),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = c.labelPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(Spacing.md))
-                                GroupedCard {
-                                    GroupedRow(
-                                        title = "One account at a time",
-                                        subtitle = stringResource(R.string.limit_one_active),
-                                        maxSubtitleLines = 8
-                                    )
-                                    HairlineDivider()
-                                    GroupedRow(
-                                        title = "Shared device identity",
-                                        subtitle = stringResource(R.string.limit_device_ids),
-                                        maxSubtitleLines = 8
-                                    )
-                                    HairlineDivider()
-                                    GroupedRow(
-                                        title = "Ban and logout risk",
-                                        subtitle = stringResource(R.string.limit_ban_logout),
-                                        titleColor = c.warning,
-                                        maxSubtitleLines = 8
-                                    )
-                                    HairlineDivider()
-                                    GroupedRow(
-                                        title = "Hardware-bound logins",
-                                        subtitle = stringResource(R.string.limit_keystore),
-                                        maxSubtitleLines = 8
-                                    )
-                                    HairlineDivider()
-                                    GroupedRow(
-                                        title = "System accounts",
-                                        subtitle = stringResource(R.string.limit_account_manager),
-                                        maxSubtitleLines = 8
-                                    )
-                                    HairlineDivider()
-                                    GroupedRow(
-                                        title = "Keep HollowSpace installed",
-                                        subtitle = stringResource(R.string.limit_keep_twinspace),
-                                        maxSubtitleLines = 8
-                                    )
-                                }
-                            }
-                            else -> {
-                                Text(
-                                    text = stringResource(R.string.onboard_done_title),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = c.labelPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(Spacing.xs))
-                                Text(
-                                    text = stringResource(R.string.onboard_done_body),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = c.labelSecondary,
-                                    textAlign = TextAlign.Center
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (probeGate.canMutateAccounts) c.success else c.warning,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                             }
                         }
+
+                        else -> GoodToKnowStep()
                     }
                 }
 
@@ -319,6 +214,7 @@ fun OnboardingScreen(
                                 }
                             }
                         }
+
                         1 -> {
                             PrimaryButton(
                                 text = if (probeGate.canMutateAccounts) "Continue" else stringResource(R.string.onboard_probe_btn),
@@ -337,13 +233,7 @@ fun OnboardingScreen(
                                 )
                             }
                         }
-                        2 -> {
-                            PrimaryButton(
-                                text = stringResource(R.string.onboard_limits_btn),
-                                onClick = { step = 3 },
-                                testTag = "onboard_limits_continue"
-                            )
-                        }
+
                         else -> {
                             PrimaryButton(
                                 text = stringResource(R.string.onboard_done_btn),
@@ -355,6 +245,7 @@ fun OnboardingScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = Spacing.touchMin)
+                                    .testTag("onboard_finish_accounts")
                             ) {
                                 Text("Go to Accounts", color = c.labelSecondary)
                             }
@@ -362,6 +253,262 @@ fun OnboardingScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingHeroStep(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    extra: @Composable () -> Unit = {}
+) {
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.xl),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(88.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(visuals.headerBrush)
+                .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(26.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        Spacer(Modifier.height(Spacing.lg))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = c.labelPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(Spacing.xs))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyLarge,
+            color = c.labelSecondary,
+            textAlign = TextAlign.Center
+        )
+        extra()
+    }
+}
+
+@Composable
+private fun GoodToKnowStep() {
+    val c = TwinTheme.colors
+    val visuals = TwinTheme.visuals
+    val cardAlpha = when {
+        !visuals.glassCards -> 1f
+        c.isDark -> 0.84f
+        else -> 0.92f
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md)
+    ) {
+        // Compact, sharp header so risks & guidance are visible immediately without scrolling
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(visuals.headerBrush)
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(Modifier.width(Spacing.sm))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.onboard_limits_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.labelPrimary
+                )
+                Text(
+                    text = stringResource(R.string.onboard_limits_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.labelSecondary
+                )
+            }
+        }
+
+        // Section 1: Clear Risks (amber warning tint)
+        GuideSectionCard(
+            badgeLabel = stringResource(R.string.onboard_section_risks),
+            badgeIcon = Icons.Rounded.WarningAmber,
+            toneColor = c.warning,
+            toneContainer = c.warningContainer,
+            surfaceColor = c.surface.copy(alpha = cardAlpha)
+        ) {
+            GuideItemRow(
+                icon = Icons.Rounded.WarningAmber,
+                iconTint = c.warning,
+                iconBg = c.warningContainer,
+                title = stringResource(R.string.onboard_risk_ban_title),
+                body = stringResource(R.string.onboard_risk_ban_body)
+            )
+            HairlineDivider(startIndent = 64.dp)
+            GuideItemRow(
+                icon = Icons.Rounded.Smartphone,
+                iconTint = c.warning,
+                iconBg = c.warningContainer,
+                title = stringResource(R.string.onboard_risk_device_title),
+                body = stringResource(R.string.onboard_risk_device_body)
+            )
+            HairlineDivider(startIndent = 64.dp)
+            GuideItemRow(
+                icon = Icons.Rounded.Key,
+                iconTint = c.warning,
+                iconBg = c.warningContainer,
+                title = stringResource(R.string.onboard_risk_keystore_title),
+                body = stringResource(R.string.onboard_risk_keystore_body)
+            )
+        }
+
+        // Section 2: Safe Practices & How It Works (emerald success tint)
+        GuideSectionCard(
+            badgeLabel = stringResource(R.string.onboard_section_do),
+            badgeIcon = Icons.Rounded.CheckCircle,
+            toneColor = c.success,
+            toneContainer = c.successContainer,
+            surfaceColor = c.surface.copy(alpha = cardAlpha)
+        ) {
+            GuideItemRow(
+                icon = Icons.Rounded.CheckCircle,
+                iconTint = c.success,
+                iconBg = c.successContainer,
+                title = stringResource(R.string.onboard_do_main_title),
+                body = stringResource(R.string.onboard_do_main_body)
+            )
+            HairlineDivider(startIndent = 64.dp)
+            GuideItemRow(
+                icon = Icons.Rounded.Layers,
+                iconTint = c.accent,
+                iconBg = c.accentContainer,
+                title = stringResource(R.string.onboard_do_active_title),
+                body = stringResource(R.string.onboard_do_active_body)
+            )
+            HairlineDivider(startIndent = 64.dp)
+            GuideItemRow(
+                icon = Icons.Rounded.Shield,
+                iconTint = c.success,
+                iconBg = c.successContainer,
+                title = stringResource(R.string.onboard_do_keep_title),
+                body = stringResource(R.string.onboard_do_keep_body)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideSectionCard(
+    badgeLabel: String,
+    badgeIcon: ImageVector,
+    toneColor: Color,
+    toneContainer: Color,
+    surfaceColor: Color,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Radii.lg),
+        color = surfaceColor,
+        border = BorderStroke(1.dp, toneColor.copy(alpha = 0.28f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Color-coded header strip so risk vs guidance stands out immediately
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(toneContainer.copy(alpha = 0.72f))
+                    .padding(horizontal = Spacing.md, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = badgeIcon,
+                    contentDescription = null,
+                    tint = toneColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = toneColor
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun GuideItemRow(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    body: String
+) {
+    val c = TwinTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.md, vertical = 12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.labelPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.labelSecondary
+            )
         }
     }
 }

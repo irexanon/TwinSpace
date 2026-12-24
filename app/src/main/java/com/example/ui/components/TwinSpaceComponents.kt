@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -91,7 +90,6 @@ fun TwinHeroHeader(
     appCount: Int,
     accountCount: Int,
     isProtectedReady: Boolean = true,
-    onOpenAppearance: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     applyStatusBarPadding: Boolean = true,
@@ -173,26 +171,6 @@ fun TwinHeroHeader(
             }
 
             if (showActions) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                ) {
-                    IconButton(
-                        onClick = onOpenAppearance,
-                        modifier = Modifier.testTag("home_appearance_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = stringResource(R.string.settings_appearance),
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(6.dp))
-
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
