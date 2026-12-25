@@ -1,6 +1,6 @@
 # Privacy Statement
 
-TwinSpace (`com.irexanon.twinspace`) is a **strictly local, offline-only** Android utility.
+TwinSpace (`com.hollow.space`) is a **strictly local, offline-only** Android utility.
 
 ## Data Collection & Network Access
 

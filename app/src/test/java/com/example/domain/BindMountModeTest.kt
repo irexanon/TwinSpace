@@ -210,7 +210,7 @@ class BindMountModeTest {
         val h = newHarness()
         val workId = seedBindMountApp(h, withAltSlot = true)
 
-        // Simulate TwinSpace uninstall/clear data: /data/user/0/com.irexanon.twinspace vault wiped
+        // Simulate TwinSpace uninstall/clear data: /data/user/0/com.hollow.space vault wiped
         val ceDir = "${h.paths.ceVault}/apps"
         val deDir = "${h.paths.deVault}/apps"
         assertFalse(h.fs.lstat(ceDir).exists) // BIND_MOUNT never even wrote to ceVault/apps!

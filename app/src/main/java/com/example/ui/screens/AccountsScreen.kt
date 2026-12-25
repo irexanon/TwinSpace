@@ -543,7 +543,6 @@ private fun AccountSwitcherPill(
     val c = TwinTheme.colors
     val reduced = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
-    val slotColor = Color(AccountColor.fromKey(slot.colorKey).argb)
     val onAccent = MaterialTheme.colorScheme.onPrimary
 
     val pillBg by animateColorAsState(
@@ -613,14 +612,6 @@ private fun AccountSwitcherPill(
                         contentDescription = null,
                         tint = onAccent,
                         modifier = Modifier.size(14.dp)
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(slotColor)
                     )
                 }
             }

@@ -14,7 +14,7 @@ android {
   ndkVersion = "29.0.13846066"
 
   defaultConfig {
-    applicationId = "com.irexanon.twinspace"
+    applicationId = "com.hollow.space"
     minSdk = 26
     targetSdk = 37
     versionCode = 1

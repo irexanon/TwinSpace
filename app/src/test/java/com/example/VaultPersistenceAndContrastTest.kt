@@ -26,12 +26,12 @@ class VaultPersistenceAndContrastTest {
     fun defaultVaultPaths_liveInsideRegisteredTwinSpacePackageNoBackupDir() {
         val defaults = VaultPaths.DEFAULT
         assertTrue(
-            "CE vault must live inside com.irexanon.twinspace/no_backup/ so Android PackageManagerService never wipes it on reboot",
-            defaults.ceVault.startsWith("/data/user/0/com.irexanon.twinspace/no_backup/")
+            "CE vault must live inside com.hollow.space/no_backup/ so Android PackageManagerService never wipes it on reboot",
+            defaults.ceVault.startsWith("/data/user/0/com.hollow.space/no_backup/")
         )
         assertTrue(
-            "DE vault must live inside com.irexanon.twinspace/no_backup/ on /data/user_de/0",
-            defaults.deVault.startsWith("/data/user_de/0/com.irexanon.twinspace/no_backup/")
+            "DE vault must live inside com.hollow.space/no_backup/ on /data/user_de/0",
+            defaults.deVault.startsWith("/data/user_de/0/com.hollow.space/no_backup/")
         )
         assertFalse(defaults.ceVault.contains(".twinspace_vault"))
     }

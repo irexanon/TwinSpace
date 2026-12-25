@@ -8,8 +8,8 @@ data class VaultPaths(
     val liveCeRoot: String = "/data/user/0",
     val liveDeRoot: String = "/data/user_de/0",
     val liveExtRoot: String = "/data/media/0/Android/data",
-    val ceVault: String = "/data/user/0/com.irexanon.twinspace/no_backup/vault",
-    val deVault: String = "/data/user_de/0/com.irexanon.twinspace/no_backup/vault",
+    val ceVault: String = "/data/user/0/com.hollow.space/no_backup/vault",
+    val deVault: String = "/data/user_de/0/com.hollow.space/no_backup/vault",
     val extVault: String = "/data/media/0/.twinspace",
     val legacyVault: String = "/data/adb/twinspace/containers",
     val bindVault: String = "/data/local/.twinspace_vault"
