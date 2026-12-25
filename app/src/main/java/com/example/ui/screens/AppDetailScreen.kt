@@ -140,12 +140,6 @@ fun AppDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.width(Spacing.xs))
-                AppStoreOpenPill(
-                    enabled = !app.isFrozen && switchProgress == null,
-                    onClick = onLaunchApp,
-                    testTag = "detail_open_${app.packageName}"
-                )
             }
         }
 

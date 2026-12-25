@@ -69,7 +69,7 @@ fun RemoveAppSheet(
                 val isSelected = selectedSlotId == slot.id
                 GroupedRow(
                     title = slot.name,
-                    subtitle = if (slot.id == app.activeSlotId) "Currently active" else "Parked in vault",
+                    subtitle = if (slot.id == app.activeSlotId) "Currently active" else "Saved account",
                     leading = { AccountAvatar(name = slot.name, colorKey = slot.colorKey, size = 32.dp) },
                     trailing = {
                         RadioButton(

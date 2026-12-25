@@ -38,6 +38,7 @@ import com.example.root.RebootVerifyReport
 import com.example.root.RootClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -210,10 +211,27 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private val homeCache by lazy { com.example.data.HomeCacheStore(appContext) }
+
+    /** Taps made while startup checks run wait here instead of racing recovery. */
+    private suspend fun awaitStartup() {
+        _uiState.first { !it.isInitializing }
+    }
+
     fun bootstrap() {
         viewModelScope.launch {
             _uiState.update { it.copy(isInitializing = true) }
             try {
+                // Draw the last known list at once; checks continue behind it.
+                val cachedApps = withContext(Dispatchers.IO) { homeCache.load() }
+                if (cachedApps.isNotEmpty()) {
+                    _uiState.update { if (it.managedApps.isEmpty()) it.copy(managedApps = cachedApps) else it }
+                    withContext(Dispatchers.IO) {
+                        cachedApps.forEach { app ->
+                            loadIconBitmap(app.packageName)?.let { bmp -> enqueueIconPublish(app.packageName, bmp) }
+                        }
+                    }
+                }
                 val (gate, reboot, legacy, cachedSizes) = withContext(Dispatchers.IO) {
                     val g = CompatibilityProbe.loadProbeGate(appContext)
                     val r = CompatibilityProbe.loadRebootState(appContext)
@@ -232,7 +250,13 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val rootOk = withContext(Dispatchers.IO) { AdvancedAppTools.isRootAvailable() }
                 val provider = if (rootOk) withContext(Dispatchers.IO) { RootClient.detectProviderViaLibsu() } else ""
-                _uiState.update { it.copy(rootGranted = rootOk, rootProvider = provider) }
+                _uiState.update {
+                    it.copy(
+                        rootGranted = rootOk,
+                        rootProvider = provider,
+                        managedApps = if (rootOk) it.managedApps else emptyList()
+                    )
+                }
 
                 if (rootOk) {
                     val bundle = TwinSpaceEngineProvider.acquire(appContext)
@@ -378,11 +402,6 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }.sortedBy { it.label.lowercase() }
 
-        // Purge expired 7-day Trash items ONLY when probe gate passes and no recovery is needed.
-        bundle.switchMachine.purgeExpiredTrashIfSafe()
-        val trashItems = bundle.trashManager.listItems()
-        val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-
         // Ensure icons for managed apps are cached and published via the dedicated icon flow.
         records.forEach { app ->
             loadIconBitmap(app.packageName)?.let { bmp -> enqueueIconPublish(app.packageName, bmp) }
@@ -391,11 +410,18 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { state ->
             state.copy(
                 managedApps = records,
-                trashItems = trashItems,
-                trashTotalBytes = trashBytes,
                 probeGate = CompatibilityProbe.loadProbeGate(appContext)
             )
         }
+
+        homeCache.save(records)
+
+        // Purge expired 7-day Trash items ONLY when probe gate passes and no recovery is needed.
+        bundle.switchMachine.purgeExpiredTrashIfSafe()
+        val trashItems = bundle.trashManager.listItems()
+        val trashBytes = trashItems.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+
+        _uiState.update { it.copy(trashItems = trashItems, trashTotalBytes = trashBytes) }
 
         if (refreshSizesInBackground && records.isNotEmpty()) {
             refreshSizesAsync(bundle, records)
@@ -702,7 +728,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun switchAccount(packageName: String, targetSlotId: String, launchOverride: Boolean? = null) {
         if (_uiState.value.switchProgress != null) return
         viewModelScope.launch {
-            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            _uiState.update {
+                it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, SwitchStage.PREFLIGHT))
+            }
+            awaitStartup()
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: run {
+                _uiState.update { it.copy(switchProgress = null) }
+                return@launch
+            }
             val launch = launchOverride ?: _uiState.value.preferences.autoLaunchOnSwitch
             _uiState.update {
                 it.copy(switchProgress = SwitchProgressUi(packageName, targetSlotId, SwitchStage.PREFLIGHT))
@@ -777,7 +810,14 @@ class TwinSpaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun returnToMain(packageName: String) {
         if (_uiState.value.switchProgress != null) return
         viewModelScope.launch {
-            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: return@launch
+            _uiState.update {
+                it.copy(switchProgress = SwitchProgressUi(packageName, "main", SwitchStage.PREFLIGHT))
+            }
+            awaitStartup()
+            val bundle = TwinSpaceEngineProvider.acquire(appContext) ?: run {
+                _uiState.update { it.copy(switchProgress = null) }
+                return@launch
+            }
             _uiState.update {
                 it.copy(switchProgress = SwitchProgressUi(packageName, "main", SwitchStage.PREFLIGHT))
             }

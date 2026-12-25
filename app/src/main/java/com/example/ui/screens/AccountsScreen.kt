@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
@@ -277,7 +278,7 @@ fun AccountsScreen(
             }
         }
 
-        if (isLoading) {
+        if (isLoading && managedApps.isEmpty()) {
             item(key = "skeleton") {
                 GroupedCard(modifier = Modifier.padding(horizontal = Spacing.md)) {
                     repeat(4) { i ->
@@ -324,6 +325,7 @@ fun AccountsScreen(
             items(filteredApps, key = { it.packageName }) { app ->
                 HomeManagedAppCard(
                     app = app,
+                    isChecking = isLoading,
                     icon = appIcons[app.packageName],
                     canMutate = probeGate.canMutateFor(app.switchMode),
                     switchProgress = switchProgress,
@@ -400,6 +402,7 @@ internal fun AppStoreOpenPill(
 @Composable
 private fun HomeManagedAppCard(
     app: ManagedAppRecord,
+    isChecking: Boolean,
     icon: Bitmap?,
     canMutate: Boolean,
     switchProgress: SwitchProgressUi?,
@@ -419,21 +422,13 @@ private fun HomeManagedAppCard(
     val activeSlot = remember(app.slots, app.activeSlotId) {
         app.slots.firstOrNull { it.id == app.activeSlotId }
     }
-    val activeSize = remember(activeSlot?.cachedSizeBytes) {
-        SizeCacheStore.formatBytes(activeSlot?.cachedSizeBytes ?: -1L)
-    }
     val isOnSecondary = app.activeSlotId != "main"
-    val secondaryLabel = stringResource(R.string.accounts_secondary_active)
     val subtitleText = when {
-        app.isFrozen && activeSize.isNotBlank() -> "Frozen · $activeSize"
+        isChecking -> "Checking…"
         app.isFrozen -> "Frozen"
-        isOnSecondary && activeSize.isNotBlank() -> "$secondaryLabel · $activeSize"
-        isOnSecondary -> secondaryLabel
-        activeSize.isNotBlank() -> activeSize
-        else -> "${app.slots.size} account${if (app.slots.size == 1) "" else "s"}"
+        isOnSecondary -> "Using: ${activeSlot?.name.orEmpty()}"
+        else -> null
     }
-    val showStatusDot = app.isFrozen || isOnSecondary
-    val statusDotColor = if (app.isFrozen) c.warning else c.success
 
     GroupedCard(modifier = modifier) {
         // Top row: App icon, full untrimmed title + crisp single-line metadata, compact Open pill, subtle Manage menu
@@ -441,7 +436,13 @@ private fun HomeManagedAppCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("app_section_${app.packageName}")
-                .padding(start = Spacing.md, end = 4.dp, top = 12.dp, bottom = 4.dp),
+                .clickable(
+                    enabled = !isChecking,
+                    onClickLabel = stringResource(R.string.cd_manage_app),
+                    role = Role.Button,
+                    onClick = onOpenManage
+                )
+                .padding(start = Spacing.md, end = 12.dp, top = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val iconModifier = if (sharedTransitionScope != null && animatedContentScope != null) {
@@ -469,49 +470,25 @@ private fun HomeManagedAppCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (showStatusDot) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusDotColor)
-                        )
-                    }
+                if (subtitleText != null) {
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = when {
-                            app.isFrozen -> c.warning
-                            isOnSecondary -> c.success
-                            else -> c.labelSecondary
-                        },
+                        color = if (app.isFrozen) c.warning else c.labelSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(6.dp))
-            AppStoreOpenPill(
-                enabled = !app.isFrozen && switchProgress == null,
-                onClick = onLaunch,
-                testTag = "home_open_${app.packageName}"
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = c.labelSecondary,
+                modifier = Modifier
+                    .size(24.dp)
+                    .testTag("manage_${app.packageName}")
             )
-            IconButton(
-                onClick = onOpenManage,
-                modifier = Modifier.testTag("manage_${app.packageName}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.cd_manage_app),
-                    tint = c.labelSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
         }
 
         // Bottom strip: sleek proportional one-tap account switcher pills + consistent Add pill
@@ -536,69 +513,16 @@ private fun HomeManagedAppCard(
                     switchStageLabel = if (isSwitchingThis) switchProgress.stage.label else null,
                     showVerifiedPulse = isVerifiedPulse,
                     onTap = { onSwitchAccount(slot) },
-                    onLongPress = { onOpenAccountActions(slot) },
+                    onLongPress = { if (!isChecking) onOpenAccountActions(slot) },
                     testTag = "account_row_${app.packageName}_${slot.id}"
                 )
             }
             item(key = "add_${app.packageName}") {
                 AddAccountPill(
-                    enabled = canMutate,
-                    onClick = if (canMutate) onQuickAddAccount else onOpenProbe,
+                    enabled = canMutate && !isChecking,
+                    onClick = { if (!isChecking) { if (canMutate) onQuickAddAccount() else onOpenProbe() } },
                     testTag = "home_add_account_${app.packageName}"
                 )
-            }
-        }
-
-        // Contextual footer: only shown when a secondary account is mounted in bind-mount mode
-        if (app.switchMode == SwitchEngineMode.BIND_MOUNT && isOnSecondary) {
-            val isReturningThis = switchProgress != null &&
-                switchProgress.packageName == app.packageName &&
-                switchProgress.targetSlotId == "main"
-            val interaction = remember { MutableInteractionSource() }
-            HairlineDivider(startIndent = 0.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = Spacing.touchMin)
-                    .background(c.accentContainer.copy(alpha = if (c.isDark) 0.22f else 0.30f))
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = androidx.compose.material3.ripple(),
-                        enabled = switchProgress == null && canMutate,
-                        role = Role.Button,
-                        onClick = onReturnToMain
-                    )
-                    .padding(horizontal = Spacing.md, vertical = 10.dp)
-                    .testTag("home_return_to_main_${app.packageName}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                if (isReturningThis) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = c.accent
-                    )
-                    Spacer(Modifier.width(Spacing.xs))
-                    Text(
-                        text = stringResource(R.string.accounts_returning_to_main),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = c.accent
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.RestartAlt,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_return_to_main),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = c.accent
-                    )
-                }
             }
         }
     }
@@ -831,9 +755,9 @@ fun AccountSlotRow(
             )
             val metaLine = when {
                 isSwitching && !switchStageLabel.isNullOrBlank() -> switchStageLabel
-                isActive && sizeText.isNotBlank() -> "Active · $sizeText"
-                isActive -> "Active"
-                sizeText.isNotBlank() -> "Parked · $sizeText"
+                isActive && sizeText.isNotBlank() -> "In use · $sizeText"
+                isActive -> "In use"
+                sizeText.isNotBlank() -> sizeText
                 else -> "Tap to switch"
             }
             Text(
