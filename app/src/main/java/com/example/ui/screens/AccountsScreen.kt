@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
@@ -398,7 +401,7 @@ internal fun AppStoreOpenPill(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HomeManagedAppCard(
     app: ManagedAppRecord,
@@ -491,16 +494,15 @@ private fun HomeManagedAppCard(
             )
         }
 
-        // Bottom strip: sleek proportional one-tap account switcher pills + consistent Add pill
-        LazyRow(
+        // Account chips wrap onto new lines so every account and Add stay visible
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
-            contentPadding = PaddingValues(horizontal = Spacing.md),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = Spacing.md, end = Spacing.md, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(app.slots, key = { "${app.packageName}_${it.id}" }) { slot ->
+            app.slots.forEach { slot ->
+                key(slot.id) {
                 val isActive = slot.id == app.activeSlotId
                 val isSwitchingThis = switchProgress != null &&
                     switchProgress.packageName == app.packageName &&
@@ -516,14 +518,13 @@ private fun HomeManagedAppCard(
                     onLongPress = { if (!isChecking) onOpenAccountActions(slot) },
                     testTag = "account_row_${app.packageName}_${slot.id}"
                 )
+                }
             }
-            item(key = "add_${app.packageName}") {
-                AddAccountPill(
+            AddAccountPill(
                     enabled = canMutate && !isChecking,
                     onClick = { if (!isChecking) { if (canMutate) onQuickAddAccount() else onOpenProbe() } },
                     testTag = "home_add_account_${app.packageName}"
                 )
-            }
         }
     }
 }
