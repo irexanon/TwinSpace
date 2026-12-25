@@ -19,7 +19,13 @@ jobs:
       - name: Temporary debug keystore
         run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Android Debug"
       - name: Build debug APK
-        run: bash gradlew :app:assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          bash gradlew :app:assembleDebug --stacktrace 2>&1 | tee build.log || {
+            msg=$( (grep -E '^e: |error:' build.log; grep -A12 'What went wrong' build.log) | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Build::$msg"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: HollowSpace-debug
